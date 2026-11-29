@@ -4,7 +4,12 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { FileData, FileItem, FileLink, FileMark, Item, Kind, ProjectInfo, SourceCfg, SourceMode } from '../types'
 
 const PANE = 'katheryne'
-const MODEL = 'haiku'
+// 自动抽取、起草转发用的模型：默认 haiku；/katheryne model <名字> 可换（别名或完整 id，跟 --model 一样解析）
+const DEFAULT_MODEL = 'haiku'
+async function modelOf($: EngineInterface): Promise<string> {
+  const m = await $.store.get('model')
+  return typeof m === 'string' && m.trim() ? m.trim() : DEFAULT_MODEL
+}
 const MIN = 60 * 1000
 const DAY = 24 * 60 * MIN
 
@@ -21,7 +26,7 @@ const MIN_GROWTH = 1500 // 新增不到这么多字节就先不看
 const items = atom({ plugin: 'katheryne', key: 'items' } as const, [], { shape: 'items-3' })
 // 记账文件的解析结果缓存在会话状态里，重载插件后还在。解析规则一变（加字段等）就把 PARSER_VERSION 加一：
 // 旧缓存会被当成没有，文件重新解析，不能只看 mtime
-export const PARSER_VERSION = 2
+export const PARSER_VERSION = 3
 const files = atom({ plugin: 'katheryne', key: 'files' } as const, [], { shape: `files-p${PARSER_VERSION}` })
 const fileMarks = atom({ plugin: 'katheryne', key: 'fileMarks' } as const, {} as Record<string, FileMark>)
 const sources = atom({ plugin: 'katheryne', key: 'sources' } as const, {} as Record<string, SourceCfg>)
@@ -162,14 +167,14 @@ async function nextId($: EngineInterface, kind: Kind): Promise<string> {
   return `${p}-${seq[p]}`
 }
 
-async function setStatus($: EngineInterface, id: string, status: Item['status']) {
+async function setStatus($: EngineInterface, id: string, status: Item['status'], note?: string) {
   const list = await loadAll($)
   const now = await $.clock.now()
   await saveAll(
     $,
     list.map(i =>
       i.id === id
-        ? { ...i, status, closedAt: status === 'open' ? undefined : now, closedNote: status === 'open' ? undefined : i.closedNote }
+        ? { ...i, status, closedAt: status === 'open' ? undefined : now, closedNote: status === 'open' ? undefined : (note ?? i.closedNote) }
         : i,
     ),
   )
@@ -214,7 +219,47 @@ function toFileItem(raw: unknown): FileItem | undefined {
     status: o.status === 'done' ? 'done' : 'open',
     doneAt: s('doneAt'),
     doneNote: s('doneNote'),
+    since: timeOf(s('since') ?? s('createdAt')),
   }
+}
+
+function timeOf(iso?: string): number | undefined {
+  if (!iso) return undefined
+  const t = Date.parse(iso)
+  return Number.isNaN(t) ? undefined : t
+}
+
+// 文件里没写 since 的条目：从 Katheryne 第一次读到它算起（记在 store 的 firstSeen）
+async function stampSince($: EngineInterface, key: string, list: FileItem[]): Promise<FileItem[]> {
+  const raw = (await $.store.get('firstSeen')) as Record<string, number> | undefined
+  const seen: Record<string, number> = { ...(raw ?? {}) }
+  const now = await $.clock.now()
+  const prefix = `${key}:`
+  const live = new Set(list.map(i => prefix + i.id))
+  let dirty = false
+  for (const k of Object.keys(seen)) {
+    if (k.startsWith(prefix) && !live.has(k)) {
+      delete seen[k]
+      dirty = true
+    }
+  }
+  const out = list.map(i => {
+    if (i.since !== undefined) return i
+    const k = prefix + i.id
+    if (seen[k] === undefined) {
+      seen[k] = now
+      dirty = true
+    }
+    return { ...i, since: seen[k] }
+  })
+  if (dirty) await $.store.set('firstSeen', seen)
+  return out
+}
+
+// 已经挂了几整天（不到一天返回 0）
+export function daysWaiting(since: number | undefined, now: number): number {
+  if (since === undefined || since > now) return 0
+  return Math.floor((now - since) / DAY)
 }
 
 // 文件顶层的外部文档链接：{"doc": {"label", "url"}}，或只写网址
@@ -266,7 +311,8 @@ async function loadFiles($: EngineInterface, opts: { force?: boolean } = {}) {
     changed = true
     try {
       const o = JSON.parse(await $.fs.read(path)) as Record<string, unknown>
-      const list = Array.isArray(o.items) ? o.items.map(toFileItem).filter((i): i is FileItem => i !== undefined) : []
+      const parsed = Array.isArray(o.items) ? o.items.map(toFileItem).filter((i): i is FileItem => i !== undefined) : []
+      const list = await stampSince($, key, parsed)
       next.push({
         key,
         project: name,
@@ -326,24 +372,25 @@ async function appendEvent($: EngineInterface, path: string, ev: Record<string, 
   await $.fs.write(path, prev + JSON.stringify(ev) + '\n')
 }
 
-async function markFileItem($: EngineInterface, key: string, id: string, action: 'done' | 'dismiss' | 'undo') {
+async function markFileItem($: EngineInterface, key: string, id: string, action: 'done' | 'dismiss' | 'undo', note?: string): Promise<boolean> {
   const f = (await read($, files)).find(x => x.key === key)
-  if (!f) return
+  if (!f) return false
   const now = await $.clock.now()
   try {
-    await appendEvent($, eventsPathOf(f.path), { id, action, at: new Date(now).toISOString() })
+    await appendEvent($, eventsPathOf(f.path), { id, action, at: new Date(now).toISOString(), ...(note ? { note } : {}) })
   } catch (err) {
     $.ui.toast(`没写进记账文件，${id} 没有标记，请重试（${String(err).slice(0, 60)}）`)
-    return
+    return false
   }
   const marks = { ...(await read($, fileMarks)) }
   const mk = `${key}:${id}`
   if (action === 'undo') delete marks[mk]
-  else marks[mk] = { action, at: now }
+  else marks[mk] = note ? { action, at: now, note } : { action, at: now }
   await $.store.set('fileMarks', marks)
   await update($, fileMarks, () => marks)
   await refreshStatus($)
   $.ui.toast(action === 'undo' ? `已撤销 ${id}` : `${id} 已标记${action === 'done' ? '完成' : '忽略'}，记账对话下次同步`)
+  return true
 }
 
 // ---------- 自动抽取（来源类型为「自动抽取」的项目） ----------
@@ -442,7 +489,7 @@ async function ingest(
   const openText = open.length === 0 ? '（无）' : open.map(describe).join('\n')
 
   const reply = await $.model.complete({
-    model: MODEL,
+    model: await modelOf($),
     system: SYSTEM,
     prompt: `【清单里现有的未完成事项】\n${openText}\n\n【新的对话片段，来自会话「${src.label}」】\n${picked.join('\n\n')}`,
     maxTokens: 4000,
@@ -822,7 +869,7 @@ async function addManual($: EngineInterface, kind: Kind, title: string) {
     manual: true,
   }
   await saveAll($, [...(await loadAll($)), item])
-  $.ui.toast(`已添加 ${item.id}：${item.title}`)
+  $.ui.toast(`已添加 ${item.id} 到「${basename(root)}」：${item.title}`)
   return item
 }
 
@@ -905,7 +952,7 @@ async function draftForward($: EngineInterface, id: string) {
       .filter(Boolean)
       .join('\n')
     const reply = await $.model.complete({
-      model: MODEL,
+      model: await modelOf($),
       system:
         '你替用户起草一段发给同事的工作消息（工作聊天私聊）。要求：中文，礼貌、简洁、直接说事，写清楚需要对方做什么、回什么；只用给出的事实，不要编造数字、时间或结论；不确定的地方用「（待补充：…）」标出来；有链接就带上。只输出消息正文，不要任何解释。',
       prompt: facts,
@@ -969,6 +1016,7 @@ type View = {
   isOpen: boolean
   closedText?: string
   closedAt: number
+  since?: number // 开始挂着的时间：用来算「已等 N 天」
   origin: { type: 'file'; key: string; mark?: FileMark } | { type: 'chat'; item: Item }
 }
 
@@ -984,6 +1032,16 @@ type Tone = 'link' | 'success' | 'quiet'
 
 // 状态点：绿=通过，黄=留意，红=紧急，灰=关闭（三色只用在这里；用主题色，深浅主题都清楚）
 const DOT_COLOR = { green: 'success', yellow: 'warning', red: 'error', gray: 'inactive' } as const
+
+async function runModel($: EngineInterface, name: string) {
+  if (!name) return { text: `现在用的模型：${await modelOf($)}。换模型：/katheryne model <名字>（如 haiku、sonnet，或完整的模型 id）；/katheryne model default 恢复默认（${DEFAULT_MODEL}）。` }
+  if (name === 'default') {
+    await $.store.delete('model')
+    return { text: `已恢复默认模型：${DEFAULT_MODEL}` }
+  }
+  await $.store.set('model', name)
+  return { text: `已改用模型：${name}。自动抽取和起草转发都用它。` }
+}
 
 async function runAdd($: EngineInterface, args: string) {
   const p = parseAdd(args)
@@ -1060,6 +1118,7 @@ export const register: Register = on => {
       // /katheryne add … 也能加一条
       const args = String((e as { args?: unknown }).args ?? '').trim()
       if (/^add(\s|$)/.test(args)) return runAdd($, args.slice(3))
+      if (/^model(\s|$)/.test(args)) return runModel($, args.slice(5).trim())
       await $.ui.open({ id: PANE, title: 'Katheryne' })
       return { text: '已打开 Katheryne 面板。' }
     })
@@ -1164,8 +1223,13 @@ export const register: Register = on => {
           links: (it.links ?? []).map(l => ({ url: l.url, label: l.label ?? linkLabel(l.url) })),
           isOpen: it.status === 'open' && !mark,
           closedText:
-            it.status === 'done' ? it.doneNote : mark ? `已标记${mark.action === 'done' ? '完成' : '忽略'}，等记账对话同步` : undefined,
+            it.status === 'done'
+              ? it.doneNote
+              : mark
+                ? `${mark.note ?? `已标记${mark.action === 'done' ? '完成' : '忽略'}`}，等记账对话同步`
+                : undefined,
           closedAt: it.status === 'done' ? (Number.isNaN(doneAt) ? 0 : doneAt) : (mark?.at ?? 0),
+          since: it.since,
           origin: { type: 'file', key: f.key, mark },
         })
       }
@@ -1188,6 +1252,7 @@ export const register: Register = on => {
         isOpen: i.status === 'open',
         closedText: i.status === 'done' ? (i.closedNote ?? '已办完') : i.status === 'dismissed' ? '已忽略' : undefined,
         closedAt: i.closedAt ?? 0,
+        since: i.createdAt,
         origin: { type: 'chat', item: i },
       })
     }
@@ -1287,6 +1352,27 @@ export const register: Register = on => {
       $.ui.toast(`没发出去（${clip(reason, 60)}）。${c.isCopied ? replyHint(v) : '复制也失败了'}`)
     }
 
+    const adopt = async (v: View, sug: string) => {
+      const note = `按建议：${clip(sug, 60)}`
+      if (v.origin.type === 'chat') {
+        await setStatus($, v.origin.item.id, 'done', note)
+        $.ui.toast(`${v.id} 已按建议办完`)
+        return
+      }
+      if (!(await markFileItem($, v.origin.key, v.id, 'done', note))) return
+      const to = fileOf(v)?.ownerSession
+      if (!to) return $.ui.toast(`${v.id} 已按建议办完，${ownerName(v)}下次同步时会看到`)
+      let reason = ''
+      try {
+        const r = await $.session.send({ to, text: `关于 ${v.id}（${v.title}）：我采纳建议——${sug}` })
+        if (r.isDelivered) return $.ui.toast(`${v.id} 已采纳建议，已告诉${ownerName(v)}`)
+        reason = r.reason
+      } catch (err) {
+        reason = String(err).slice(0, 80)
+      }
+      $.ui.toast(`${v.id} 已记下采纳；消息没发出去（${clip(reason, 60)}），${ownerName(v)}下次同步时会看到`)
+    }
+
     const itemView = (v: View, n: number | string) => {
       // 默认展开；collapsedItems 里记的是被收起的条目
       const isOpenDetail = !collapsedIds.includes(v.key)
@@ -1312,6 +1398,11 @@ export const register: Register = on => {
       }
       if (v.kind === 'ask' && chat && !chat.manual && !fwd) {
         actions.push({ key: `draft-${v.key}`, label: '起草转发', run: () => $.clock.after(0, () => bg(draftForward($, chat.id))) })
+      }
+      // 要定的事有建议：一键采纳 = 按建议办完；记账文件的事项同时告诉维护它的会话
+      const sug = v.suggestion
+      if (v.kind === 'decide' && sug && v.isOpen && (fileKey || chat)) {
+        actions.push({ key: `adopt-${v.key}`, label: '采纳建议', tone: 'success', run: () => adopt(v, sug) })
       }
       if (fileKey) {
         actions.push({ key: `done-${v.key}`, label: '完成', tone: 'success', run: () => markFileItem($, fileKey, v.id, 'done') })
@@ -1348,7 +1439,10 @@ export const register: Register = on => {
         })
       }
 
-      const idCols = cols(v.id) + 2
+      // 要问的事：挂了一天以上就在编号旁写「已等 N 天」，三天起用黄色
+      const waited = v.isOpen && v.kind === 'ask' ? daysWaiting(v.since, now) : 0
+      const waitText = waited > 0 ? `已等 ${waited} 天` : ''
+      const idCols = cols(v.id) + 2 + (waitText ? cols(waitText) + 1 : 0)
       const arrow = isOpenDetail ? ' ▾' : ' ▸'
       const titleRoom = width - idCols - 2
       const isClipped = cols(`${n}. ${v.title}`) > titleRoom
@@ -1364,6 +1458,11 @@ export const register: Register = on => {
                 <Text color={LINK}>{arrow}</Text>
               </Box>
             </Box>
+            {waitText && (
+              <Text color={waited >= 3 ? 'warning' : undefined} dimColor={waited < 3}>
+                {waitText}
+              </Text>
+            )}
             <Text dimColor>{v.id}</Text>
           </Box>
           <Box flexDirection="column" paddingLeft={INDENT} rowGap={GAP_IN}>
@@ -1409,12 +1508,12 @@ export const register: Register = on => {
               <Box key={`reply-box-${v.key}`} flexDirection="column" marginTop={GAP_IN}>
                 <Input
                   key={`reply-input-${v.key}`}
-                  value={replyText}
+                  rows={3}
+                  placeholder={`写给${ownerName(v)}，回车发送`}
                   submitLabel="发送"
                   autoFocus
-                  onSubmit={value => sendReply(v, value)}
+                  onSubmit={value => sendReply(v, value.trim() ? replyText + value.trim() : '')}
                 />
-                <Text dimColor>回车发给{ownerName(v)}；发不出去会自动复制</Text>
               </Box>
             )}
           </Box>
@@ -1602,7 +1701,7 @@ export const register: Register = on => {
       <Box flexDirection="column" marginBottom={1}>
         <Text bold>来源</Text>
         <Text dimColor>
-          哪些项目往面板里写待办，默认都关闭。记账文件：读一个 JSON 文件（谁写都行，格式见 README）。自动抽取：用 Haiku 读这个项目的对话，消耗少量额度。手动添加的条目不受这里影响。
+          哪些项目往面板里写待办，默认都关闭。读记账文件：只读一个 JSON 文件（谁写都行，格式见 README），不花额度。自动抽取：用模型读这个项目的对话，花少量额度（/katheryne model 可换模型）。手动添加的条目不受这里影响。
         </Text>
         {known.map(p => {
           const c = cfgOf(all, p.key)
@@ -1616,12 +1715,12 @@ export const register: Register = on => {
                   value={c.mode}
                   options={[
                     { value: 'off', label: '关闭' },
-                    { value: 'file', label: '记账文件' },
-                    { value: 'extract', label: '自动抽取（用 Haiku，消耗少量额度）' },
+                    { value: 'file', label: '读记账文件（不花额度）' },
+                    { value: 'extract', label: '自动抽取（花少量额度）' },
                   ]}
                   onSelect={value => {
                     if (value === 'off' || value === 'file' || value === 'extract') bg(setSource($, p.key, value))
-                    if (value === 'extract') $.ui.toast(`已开启：会用 Haiku 读「${p.name}」的对话，消耗少量额度`)
+                    if (value === 'extract') $.ui.toast(`已开启：会用模型读「${p.name}」的对话，花少量额度`)
                     if (value === 'file') $.ui.toast(`记账文件：~/${defaultFile(p.key)}，可用 /katheryne-source ${p.name} file <路径> 改`)
                   }}
                 />
@@ -1642,35 +1741,32 @@ export const register: Register = on => {
 
     // ---- 手动加一条 ----
     const addBox = (
-      <Box flexDirection="column" marginBottom={1}>
-        <Text bold>手动加一条</Text>
-        <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
-          <Text dimColor>类型</Text>
-          <Select
-            key="add-kind"
-            value={kindToAdd}
-            options={[
-              { value: 'ask', label: '要问 / 回复' },
-              { value: 'decide', label: '要你定' },
-              { value: 'later', label: '到时点头' },
-            ]}
-            onSelect={value => update($, addKind, () => value)}
+      <Box flexDirection="row" columnGap={1} alignItems="center" marginBottom={1}>
+        <Select
+          key="add-kind"
+          value={kindToAdd}
+          options={[
+            { value: 'ask', label: '要问' },
+            { value: 'decide', label: '要定' },
+            { value: 'later', label: '到时' },
+          ]}
+          onSelect={value => update($, addKind, () => value)}
+        />
+        <Box flexGrow={1} flexShrink={1}>
+          <Input
+            key="add-title"
+            placeholder="加一条，回车添加"
+            submitLabel="添加"
+            autoFocus
+            onSubmit={async value => {
+              const title = value.trim()
+              if (!title) return
+              const kind = kindToAdd === 'decide' || kindToAdd === 'later' ? kindToAdd : 'ask'
+              await addManual($, kind, title)
+              await update($, showAdd, () => false)
+            }}
           />
         </Box>
-        <Input
-          key="add-title"
-          placeholder="一句话写清楚要做什么，回车添加"
-          submitLabel="添加"
-          autoFocus
-          onSubmit={async value => {
-            const title = value.trim()
-            if (!title) return
-            const kind = kindToAdd === 'decide' || kindToAdd === 'later' ? kindToAdd : 'ask'
-            await addManual($, kind, title)
-            await update($, showAdd, () => false)
-          }}
-        />
-        <Text dimColor>加到当前项目（{basename(projectKey(root))}）。也可以用 /katheryne add [问|定|等] 标题。</Text>
       </Box>
     )
 
@@ -1680,7 +1776,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Text bold>Katheryne 还没有东西可列。选一种开始：</Text>
         <Box flexDirection="column" marginTop={1}>
-          <Text>· 从对话里自动整理（用 Haiku，消耗少量额度）</Text>
+          <Text>· 从对话里自动整理（花少量额度）</Text>
           <Box paddingLeft={2}>
             {linkBtn('guide-extract', `在「${basename(here)}」开启自动抽取`, () => bg(setSource($, here, 'extract')))}
           </Box>

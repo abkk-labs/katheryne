@@ -51,6 +51,10 @@ export function setup(
       box[(e as { key: string }).key] = (e as { value: unknown }).value
       return { value: undefined }
     })
+    on('store.delete', (_, e) => {
+      delete box[(e as { key: string }).key]
+      return { value: undefined }
+    })
   } else mock.store(on, opts.store ?? {})
   const clock = mock.clock(on, { now: opts.now ?? NOW })
   mock.env(on, { HOME })

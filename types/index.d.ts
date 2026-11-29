@@ -50,6 +50,7 @@ export type FileItem = {
   status: 'open' | 'done'
   doneAt?: string
   doneNote?: string
+  since?: number // 开始挂着的时间（毫秒）：文件里的 since / createdAt，没写就是 Katheryne 第一次读到它的时间
 }
 
 export type FileData = {
@@ -69,7 +70,7 @@ export type FileData = {
 }
 
 // 面板上对记账文件事项点了「完成 / 忽略」、还没同步回文件的本地标记
-export type FileMark = { action: 'done' | 'dismiss'; at: number }
+export type FileMark = { action: 'done' | 'dismiss'; at: number; note?: string }
 
 // 每个项目的来源设置：关闭 / 记账文件 / 自动抽取
 export type SourceMode = 'off' | 'file' | 'extract'

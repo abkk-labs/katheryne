@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { canReuse, PARSER_VERSION } from '../hooks/register'
+import { canReuse, daysWaiting, PARSER_VERSION } from '../hooks/register'
 import { LEDGER_EVENTS, LEDGER_JSON, LEDGER_SOURCES, NOW, PANE, PROJECTS, setup } from './helpers'
 
 const LEDGER = {
@@ -321,8 +321,9 @@ test('写了 ownerSession：点「回复」展开输入框，回车直接发给�
   const ui = await open($, clock)
   await ui.press({ key: 'reply-f-acme-Q-3' })
   const input = await ui.find({ key: 'reply-input-f-acme-Q-3' })
-  expect(input?.props?.value).toBe('关于 Q-3（找设计：确认首页配色）：')
-  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '关于 Q-3（找设计：确认首页配色）：设计说选第二套' })
+  // 框一开始是空的；「关于 Q-3（…）：」发送时自动加在前面（rows=3 测试用的 CLI 不认，桌面版看截图）
+  expect(input?.props?.value).toBeUndefined()
+  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '设计说选第二套' })
   expect(fake.sends).toEqual([{ to: 'local_ledger-owner', text: '关于 Q-3（找设计：确认首页配色）：设计说选第二套' }])
   expect(fake.toasts.some(x => /已发给记账对话/.test(x))).toBe(true)
   expect(fake.copies.length).toBe(0)
@@ -336,9 +337,9 @@ test('回复发不出去：自动复制，提示失败原因', async ($, on) => 
   fake.sendResult = { isDelivered: false, reason: '会话没在运行' }
   const ui = await open($, clock)
   await ui.press({ key: 'reply-f-acme-Q-3' })
-  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '关于 Q-3：先放一放' })
+  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '先放一放' })
   expect(fake.sends.length).toBe(1)
-  expect(fake.copies).toEqual(['关于 Q-3：先放一放'])
+  expect(fake.copies).toEqual(['关于 Q-3（找设计：确认首页配色）：先放一放'])
   expect(fake.toasts.some(x => /没发出去（会话没在运行）.*去记账对话里粘贴/.test(x))).toBe(true)
   expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeDefined()
   await ui.unmount()
@@ -354,3 +355,57 @@ test('解析缓存带版本：旧版解析的结果（没有 parser 或版本不
   expect(canReuse({ ...base, parser: PARSER_VERSION, state: 'bad' as const }, LEDGER_JSON, 123)).toBe(false)
 })
 
+
+test('没带链接的条目：不显示链接那一行', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  const items = LEDGER.items.map(({ links: _l, ...rest }) => rest)
+  const { doc: _d, ...noDoc } = LEDGER
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...noDoc, items }), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  expect((await ui.findAll({ type: 'Link' })).length).toBe(0)
+  expect((await texts(ui)).some(x => /^配色稿：/.test(x))).toBe(false)
+  await ui.unmount()
+})
+
+test('已等几天：文件写了 since 就按它算，三天起黄色；没写的从第一次读到算起；不到一天不显示', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  const items = [
+    { ...LEDGER.items[0], since: new Date(NOW - 4 * 86400_000 - 60_000).toISOString() },
+    { id: 'Q-5', kind: 'ask', title: '刚加的一问', status: 'open' },
+    { id: 'Q-6', kind: 'ask', title: '前天的一问', createdAt: new Date(NOW - 2 * 86400_000 - 60_000).toISOString(), status: 'open' },
+  ]
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, items }), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  const four = await ui.find({ type: 'Text', text: '已等 4 天' })
+  expect(four?.props?.color).toBe('warning')
+  const two = await ui.find({ type: 'Text', text: '已等 2 天' })
+  expect(two?.props?.dimColor).toBe(true)
+  expect((await texts(ui)).filter(x => /^已等 /.test(x)).length).toBe(2)
+  await ui.unmount()
+})
+
+test('daysWaiting：整天数，未来或没有时间算 0', () => {
+  expect(daysWaiting(undefined, NOW)).toBe(0)
+  expect(daysWaiting(NOW + 1000, NOW)).toBe(0)
+  expect(daysWaiting(NOW - 86400_000 + 1, NOW)).toBe(0)
+  expect(daysWaiting(NOW - 86400_000, NOW)).toBe(1)
+  expect(daysWaiting(NOW - 3.5 * 86400_000, NOW)).toBe(3)
+})
+
+test('采纳建议：写完成事件（带说明）、本地先隐藏、告诉维护者；没有建议的不显示', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, ownerSession: 'local_ledger-owner' }), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  expect(await ui.find({ key: 'adopt-f-acme-L-4' })).toBeUndefined()
+  expect(await ui.find({ key: 'adopt-f-acme-Q-3' })).toBeUndefined()
+  await ui.press({ key: 'adopt-f-acme-D-1' })
+  const ev = JSON.parse(String(fake.files[LEDGER_EVENTS]?.text).trim().split('\n').pop() ?? '{}')
+  expect(ev.id).toBe('D-1')
+  expect(ev.action).toBe('done')
+  expect(ev.note).toBe('按建议：照常，问题不大')
+  expect(fake.sends).toEqual([{ to: 'local_ledger-owner', text: '关于 D-1（下周发版要不要延期）：我采纳建议——照常，问题不大' }])
+  expect(fake.toasts.some(x => /D-1 已采纳建议，已告诉记账对话/.test(x))).toBe(true)
+  expect(await ui.find({ key: 'adopt-f-acme-D-1' })).toBeUndefined()
+  expect((await texts(ui)).some(x => /按建议：照常，问题不大，等记账对话同步/.test(x))).toBe(true)
+  await ui.unmount()
+})

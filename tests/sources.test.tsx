@@ -58,7 +58,7 @@ test('默认全部关闭：新项目不抽取；在「来源」里选自动抽�
 
   await ui.select({ key: 'srcsel-game-bot', value: 'extract' })
   await clock.settle()
-  expect(fake.toasts.some(x => /Haiku.*额度/.test(x))).toBe(true)
+  expect(fake.toasts.some(x => /模型.*额度/.test(x))).toBe(true)
   await ui.press({ key: 'scan' })
   await clock.settle()
   expect(fake.prompts.length).toBe(1)
@@ -196,4 +196,17 @@ test('改名：旧版没存来源（靠预设显示记账文件）时，按旧�
   await clock.settle()
   expect(saved.sources).toEqual({ [LEDGER_PROJECT]: { mode: 'file', file: '.claude/kk-todo/acme.json' } })
   expect((saved.importedFrom as { legacySources: unknown }).legacySources).toEqual(saved.sources)
+})
+
+test('换模型：/katheryne model 查看、修改、恢复默认', async ($, on) => {
+  const own: Record<string, unknown> = {}
+  setup(on, { ownStore: own })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const run = async (args: string) => ((await $.command.run({ command: 'katheryne', args } as never)) as { text?: string }).text ?? ''
+  expect(await run('model')).toContain('现在用的模型：haiku')
+  expect(await run('model sonnet')).toContain('已改用模型：sonnet')
+  expect(own.model).toBe('sonnet')
+  expect(await run('model')).toContain('现在用的模型：sonnet')
+  expect(await run('model default')).toContain('已恢复默认模型：haiku')
+  expect(own.model).toBeUndefined()
 })
