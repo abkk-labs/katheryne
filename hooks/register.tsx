@@ -31,7 +31,7 @@ const showClosed = atom({ plugin: 'katheryne', key: 'showClosed' } as const, fal
 const showOff = atom({ plugin: 'katheryne', key: 'showOff' } as const, false)
 const showSources = atom({ plugin: 'katheryne', key: 'showSources' } as const, false)
 const note = atom({ plugin: 'katheryne', key: 'note' } as const, '')
-// 被收起的条目（默认都展开）。不用旧键 expanded：它在 1.1/1.2 里记的是「展开的」，会话里的状态在重载插件后还留着，意思正好相反
+// 被收起的条目（默认都展开）。不用旧键 expanded：它在 0.12/0.13 里记的是「展开的」，会话里的状态在重载插件后还留着，意思正好相反
 const collapsedItems = atom({ plugin: 'katheryne', key: 'collapsedItems' } as const, [] as string[])
 const fwdOpen = atom({ plugin: 'katheryne', key: 'fwdOpen' } as const, [] as string[])
 const crossNote = atom({ plugin: 'katheryne', key: 'crossNote' } as const, '')

@@ -346,7 +346,7 @@ test('回复发不出去：自动复制，提示失败原因', async ($, on) => 
 
 test('解析缓存带版本：旧版解析的结果（没有 parser 或版本不同）即使 mtime 没变也要重新解析', () => {
   const base = { key: 'k', project: 'acme', path: LEDGER_JSON, state: 'ok' as const, items: [], mtimeMs: 123 }
-  // 1.3.0 留下的缓存：没有 parser 字段、也没有 ownerSession
+  // 0.14.0 留下的缓存：没有 parser 字段、也没有 ownerSession
   expect(canReuse(base, LEDGER_JSON, 123)).toBe(false)
   expect(canReuse({ ...base, parser: PARSER_VERSION - 1 }, LEDGER_JSON, 123)).toBe(false)
   expect(canReuse({ ...base, parser: PARSER_VERSION }, LEDGER_JSON, 123)).toBe(true)
