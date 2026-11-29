@@ -121,19 +121,40 @@ test('默认排版：接近待办文档；能点的文字用链接色，和正�
   await ui.unmount()
 })
 
-test('长背景：默认展开看全文；收起后截到约两行，带「展开 ▸」', async ($, on) => {
+test('背景一律全文：展开、收起都不截断，也没有「展开 ▸」；收起只藏链接和转发原文', async ($, on) => {
   const { clock, fake } = setup(on, { store: STORE })
   const LONG = '这是一段很长的背景说明，'.repeat(10) + '结尾在这里'
   const data = { ...LEDGER, items: LEDGER.items.map(i => (i.id === 'Q-3' ? { ...i, background: LONG } : i)) }
   fake.files[LEDGER_JSON] = { text: JSON.stringify(data), mtimeMs: NOW - 1000 }
   const ui = await open($, clock, 44)
-  // 默认展开：全文
-  expect(await mds(ui)).toContain('结尾在这里')
-  // 收起后截到约两行，带「展开 ▸」
+  const full = async () => (await texts(ui)).some(x => x.includes('结尾在这里'))
+  expect(await full()).toBe(true)
+  expect(await ui.find({ key: 'bgmore-f-acme-Q-3' })).toBeUndefined()
   await ui.press({ key: 'open-f-acme-Q-3' })
-  expect((await texts(ui)).some(x => x.includes('结尾在这里'))).toBe(false)
-  await ui.press({ key: 'bgmore-f-acme-Q-3' })
-  expect(await mds(ui)).toContain('结尾在这里')
+  expect(await full()).toBe(true)
+  expect(await ui.find({ key: 'bgmore-f-acme-Q-3' })).toBeUndefined()
+  expect((await texts(ui)).includes('可直接转发：')).toBe(false)
+  await ui.unmount()
+})
+
+test('升级后默认展开、背景全文；收起状态记在新键里，重新打开面板还在，其余条目仍展开', async ($, on) => {
+  // 测试工具没法预置「别的版本留下的会话状态」，所以旧键 expanded 的情形测不到；代码里已经不再读这个旧键
+  const { clock, fake } = setup(on, { store: STORE })
+  const LONG = '旧版本条目的背景，'.repeat(12) + '最后一句'
+  const data = { ...LEDGER, items: LEDGER.items.map(i => (i.id === 'Q-3' ? { ...i, background: LONG } : i)) }
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(data), mtimeMs: NOW - 1000 }
+  let ui = await open($, clock, 44)
+  let t = await texts(ui)
+  expect(t).toContain('可直接转发：')
+  expect(t).not.toContain(' ▸')
+  expect(t.some(x => x.includes('最后一句'))).toBe(true)
+  await ui.press({ key: 'open-f-acme-Q-3' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 44 }, surface: 'desktop' })
+  t = await texts(ui)
+  expect(t.filter(x => x === ' ▸').length).toBe(1)
+  expect(t.filter(x => x === ' ▾').length).toBe(2)
+  expect(t.some(x => x.includes('最后一句'))).toBe(true)
   await ui.unmount()
 })
 

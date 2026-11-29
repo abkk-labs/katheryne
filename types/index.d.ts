@@ -90,7 +90,7 @@ declare module 'claude-code' {
       showOff: boolean
       showSources: boolean
       note: string
-      expanded: string[]
+      collapsedItems: string[]
       fwdOpen: string[]
       crossNote: string
       showAdd: boolean

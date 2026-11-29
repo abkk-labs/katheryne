@@ -28,7 +28,8 @@ const showClosed = atom({ plugin: 'katheryne', key: 'showClosed' } as const, fal
 const showOff = atom({ plugin: 'katheryne', key: 'showOff' } as const, false)
 const showSources = atom({ plugin: 'katheryne', key: 'showSources' } as const, false)
 const note = atom({ plugin: 'katheryne', key: 'note' } as const, '')
-const expanded = atom({ plugin: 'katheryne', key: 'expanded' } as const, [] as string[])
+// 被收起的条目（默认都展开）。不用旧键 expanded：它在 1.1/1.2 里记的是「展开的」，会话里的状态在重载插件后还留着，意思正好相反
+const collapsedItems = atom({ plugin: 'katheryne', key: 'collapsedItems' } as const, [] as string[])
 const fwdOpen = atom({ plugin: 'katheryne', key: 'fwdOpen' } as const, [] as string[])
 const crossNote = atom({ plugin: 'katheryne', key: 'crossNote' } as const, '')
 const showAdd = atom({ plugin: 'katheryne', key: 'showAdd' } as const, false)
@@ -1100,7 +1101,7 @@ export const register: Register = on => {
     const withOff = await read($, showOff)
     const withSources = await read($, showSources)
     const msg = await read($, note)
-    const openIds = await read($, expanded)
+    const collapsedIds = await read($, collapsedItems)
     const fwdIds = await read($, fwdOpen)
     const cross = await read($, crossNote)
     const isAdding = await read($, showAdd)
@@ -1204,7 +1205,7 @@ export const register: Register = on => {
     }
 
     const flip = (ids: string[], key: string) => (ids.includes(key) ? ids.filter(x => x !== key) : [...ids, key])
-    const toggleDetail = (key: string) => update($, expanded, ids => flip(ids, key))
+    const toggleDetail = (key: string) => update($, collapsedItems, ids => flip(ids, key))
     const toggleFwd = (key: string) => update($, fwdOpen, ids => flip(ids, key))
 
     // ---- 默认排版：照待办文档的样子，不用边框；标签次要色、正文主色；条内小间距、条间大间距 ----
@@ -1246,13 +1247,6 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const plainText = (md: string) =>
-      md
-        .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .replace(/`([^`]+)`/g, '$1')
-        .replace(/^\s*[-*]\s+/gm, '')
-        .replace(/\s*\n+\s*/g, ' ')
-        .trim()
     const fileOf = (v: View) => (v.origin.type === 'file' ? fileList.find(x => x.key === (v.origin as { key: string }).key) : undefined)
     const ownerName = (v: View) => fileOf(v)?.owner ?? '维护这份清单的对话'
     const replyHint = (v: View) => `已复制，去${ownerName(v)}里粘贴`
@@ -1280,8 +1274,8 @@ export const register: Register = on => {
     }
 
     const itemView = (v: View, n: number | string) => {
-      // 默认展开；expanded 里记的是被收起的条目
-      const isOpenDetail = !openIds.includes(v.key)
+      // 默认展开；collapsedItems 里记的是被收起的条目
+      const isOpenDetail = !collapsedIds.includes(v.key)
       const isFwdOpen = fwdIds.includes(v.key)
       const chat = v.origin.type === 'chat' ? v.origin.item : undefined
       const here = chat ? chat.sessionId === sessionId : false
@@ -1344,10 +1338,6 @@ export const register: Register = on => {
       const arrow = isOpenDetail ? ' ▾' : ' ▸'
       const titleRoom = width - idCols - 2
       const isClipped = cols(`${n}. ${v.title}`) > titleRoom
-      // 背景收起时最多两行：按面板宽度估算两行能放多少
-      const bgFlat = v.background ? plainText(v.background) : ''
-      const bgRoom = 2 * (width - INDENT - cols('背景：')) - 8
-      const bgLong = Boolean(v.background && (cols(bgFlat) > bgRoom || v.background.includes('\n')))
 
       return (
         <Box key={`it-${v.key}`} flexDirection="column" marginTop={GAP_ITEM} rowGap={GAP_IN}>
@@ -1366,16 +1356,9 @@ export const register: Register = on => {
             {isOpenDetail && isClipped && <Text bold>{v.title}</Text>}
             {v.kind === 'ask' && field(`who-${v.key}`, '找谁', v.who)}
             {v.kind === 'later' && field(`when-${v.key}`, '什么时候', v.when)}
-            {v.background && !bgLong && field(`bg-${v.key}`, '背景', v.background)}
-            {v.background && bgLong && !isOpenDetail && (
-              <Box key={`bg-${v.key}`} flexDirection="column">
-                {field(`bgt-${v.key}`, '背景', clipCols(bgFlat, bgRoom))}
-                <Box paddingLeft={cols('背景：')}>
-                  {linkBtn(`bgmore-${v.key}`, '展开 ▸', () => toggleDetail(v.key))}
-                </Box>
-              </Box>
-            )}
-            {v.background && bgLong && isOpenDetail && (
+            {/* 背景一律全文：一行的照常，多行的按 Markdown */}
+            {v.background && !v.background.includes('\n') && field(`bg-${v.key}`, '背景', v.background)}
+            {v.background && v.background.includes('\n') && (
               <Box key={`bgm-${v.key}`} flexDirection="column">
                 <Text dimColor>背景：</Text>
                 <Markdown text={v.background} />
