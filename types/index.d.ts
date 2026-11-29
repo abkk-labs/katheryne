@@ -62,6 +62,7 @@ export type FileData = {
   updatedAt?: string
   doc?: FileLink // 文件顶层的外部文档链接（"doc"）
   owner?: string // 谁在维护这份文件，如「待办盘点对话」：「回复」的提示里用
+  ownerSession?: string // 维护它的会话（SendMessage 认的写法：会话 id 或名字）：「回复」直接发过去
   items: FileItem[]
   mtimeMs: number
 }
@@ -93,6 +94,7 @@ declare module 'claude-code' {
       fwdOpen: string[]
       crossNote: string
       showAdd: boolean
+      replyFor: string
       addKind: string
     }
   }

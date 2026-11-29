@@ -33,6 +33,7 @@ const fwdOpen = atom({ plugin: 'katheryne', key: 'fwdOpen' } as const, [] as str
 const crossNote = atom({ plugin: 'katheryne', key: 'crossNote' } as const, '')
 const showAdd = atom({ plugin: 'katheryne', key: 'showAdd' } as const, false)
 const addKind = atom({ plugin: 'katheryne', key: 'addKind' } as const, 'ask')
+const replyFor = atom({ plugin: 'katheryne', key: 'replyFor' } as const, '') // 正在写回复的那一条
 
 const PREFIX: Record<Kind, string> = { ask: 'C', decide: 'D', later: 'L' }
 const KIND_TITLE: Record<Kind, string> = { ask: '要问 / 回复', decide: '要你定', later: '到时点头' }
@@ -265,6 +266,7 @@ async function loadFiles($: EngineInterface, opts: { force?: boolean } = {}) {
         updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : undefined,
         doc: docOf(o),
         owner: typeof o.owner === 'string' && o.owner.trim() ? o.owner.trim().slice(0, 40) : undefined,
+        ownerSession: typeof o.ownerSession === 'string' && o.ownerSession.trim() ? o.ownerSession.trim().slice(0, 200) : undefined,
         items: list,
         mtimeMs,
       })
@@ -1103,6 +1105,7 @@ export const register: Register = on => {
     const cross = await read($, crossNote)
     const isAdding = await read($, showAdd)
     const kindToAdd = await read($, addKind)
+    const replyingTo = await read($, replyFor)
     const sessionId = await $.session.id()
     const root = await $.session.root()
     const now = await $.clock.now()
@@ -1250,9 +1253,30 @@ export const register: Register = on => {
         .replace(/^\s*[-*]\s+/gm, '')
         .replace(/\s*\n+\s*/g, ' ')
         .trim()
-    const replyHint = (v: View) => {
-      const f = v.origin.type === 'file' ? fileList.find(x => x.key === (v.origin as { key: string }).key) : undefined
-      return f?.owner ? `已复制，去${f.owner}里粘贴` : '已复制，去维护这份清单的对话里粘贴'
+    const fileOf = (v: View) => (v.origin.type === 'file' ? fileList.find(x => x.key === (v.origin as { key: string }).key) : undefined)
+    const ownerName = (v: View) => fileOf(v)?.owner ?? '维护这份清单的对话'
+    const replyHint = (v: View) => `已复制，去${ownerName(v)}里粘贴`
+    // 回复直接发给维护这份文件的会话；发不出去就复制，文字不丢
+    const sendReply = async (v: View, text: string) => {
+      const body = text.trim()
+      if (!body) return
+      const to = fileOf(v)?.ownerSession
+      let reason = '记账文件里没写 ownerSession'
+      if (to) {
+        try {
+          const r = await $.session.send({ to, text: body })
+          if (r.isDelivered) {
+            $.ui.toast(`已发给${ownerName(v)}`)
+            await update($, replyFor, () => '')
+            return
+          }
+          reason = r.reason
+        } catch (err) {
+          reason = String(err).slice(0, 80)
+        }
+      }
+      const c = await $.ui.copy({ text: body, surface: e.surface })
+      $.ui.toast(`没发出去（${clip(reason, 60)}）。${c.isCopied ? replyHint(v) : '复制也失败了'}`)
     }
 
     const itemView = (v: View, n: number | string) => {
@@ -1295,7 +1319,9 @@ export const register: Register = on => {
         label: '回复',
         run: async () => {
           if (!fileKey) return $.prompt.fill({ text: replyText, mode: 'insert' })
-          // 记账文件的条目归维护它的对话管：复制这句话，去那边粘贴
+          // 记账文件写了维护它的会话：在这一条下面展开输入框，回车直接发过去
+          if (fileOf(v)?.ownerSession) return update($, replyFor, cur => (cur === v.key ? '' : v.key))
+          // 没写：复制这句话，去那边粘贴
           const r = await $.ui.copy({ text: replyText, surface: e.surface })
           $.ui.toast(r.isCopied ? replyHint(v) : '复制失败')
         },
@@ -1382,6 +1408,18 @@ export const register: Register = on => {
             <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2} marginTop={GAP_IN}>
               {actions.map(a => linkBtn(a.key, a.label, () => a.run(), a.tone))}
             </Box>
+            {replyingTo === v.key && (
+              <Box key={`reply-box-${v.key}`} flexDirection="column" marginTop={GAP_IN}>
+                <Input
+                  key={`reply-input-${v.key}`}
+                  value={replyText}
+                  submitLabel="发送"
+                  autoFocus
+                  onSubmit={value => sendReply(v, value)}
+                />
+                <Text dimColor>回车发给{ownerName(v)}；发不出去会自动复制</Text>
+              </Box>
+            )}
           </Box>
         </Box>
       )

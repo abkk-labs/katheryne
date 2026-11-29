@@ -292,3 +292,32 @@ test('没有项目开自动抽取：平时不列会话目录，打开「来源�
   expect(fake.lists.filter(x => x.startsWith(PROJECTS)).length).toBeGreaterThan(0)
   await ui.unmount()
 })
+
+test('写了 ownerSession：点「回复」展开输入框，回车直接发给那个会话', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, ownerSession: 'local_ledger-owner' }), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  await ui.press({ key: 'reply-f-acme-Q-3' })
+  const input = await ui.find({ key: 'reply-input-f-acme-Q-3' })
+  expect(input?.props?.value).toBe('关于 Q-3（找设计：确认首页配色）：')
+  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '关于 Q-3（找设计：确认首页配色）：设计说选第二套' })
+  expect(fake.sends).toEqual([{ to: 'local_ledger-owner', text: '关于 Q-3（找设计：确认首页配色）：设计说选第二套' }])
+  expect(fake.toasts.some(x => /已发给记账对话/.test(x))).toBe(true)
+  expect(fake.copies.length).toBe(0)
+  expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('回复发不出去：自动复制，提示失败原因', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, ownerSession: 'local_ledger-owner' }), mtimeMs: NOW - 1000 }
+  fake.sendResult = { isDelivered: false, reason: '会话没在运行' }
+  const ui = await open($, clock)
+  await ui.press({ key: 'reply-f-acme-Q-3' })
+  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '关于 Q-3：先放一放' })
+  expect(fake.sends.length).toBe(1)
+  expect(fake.copies).toEqual(['关于 Q-3：先放一放'])
+  expect(fake.toasts.some(x => /没发出去（会话没在运行）.*去记账对话里粘贴/.test(x))).toBe(true)
+  expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeDefined()
+  await ui.unmount()
+})

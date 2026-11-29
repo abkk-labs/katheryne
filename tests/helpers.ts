@@ -34,6 +34,8 @@ export type Fake = {
   copies: string[]
   lists: string[]
   failWrite?: RegExp
+  sends: { to: string; text: string }[]
+  sendResult?: { isDelivered: boolean; reason?: string }
 }
 
 // 一个假的引擎底座：内存里的 store、时钟、文件系统和模型
@@ -52,7 +54,7 @@ export function setup(
   } else mock.store(on, opts.store ?? {})
   const clock = mock.clock(on, { now: opts.now ?? NOW })
   mock.env(on, { HOME })
-  const fake: Fake = { files: {}, dirs: { [PROJECTS]: [] }, writes: [], reads: [], prompts: [], toasts: [], copies: [], lists: [] }
+  const fake: Fake = { files: {}, dirs: { [PROJECTS]: [] }, writes: [], reads: [], prompts: [], toasts: [], copies: [], lists: [], sends: [] }
 
   on('session.id', () => ({ value: opts.sessionId ?? 'me' }))
   on('session.root', () => ({ value: opts.root ?? '/home/user/work/scratch' }))
@@ -83,6 +85,11 @@ export function setup(
     fake.writes.push({ path: e.path, text: e.text })
     fake.files[e.path] = { text: e.text, mtimeMs: NOW }
     return { value: undefined }
+  })
+  on('session.send', (_, e) => {
+    const x = e as { to: string; text: string }
+    fake.sends.push({ to: x.to, text: x.text })
+    return (fake.sendResult ?? { isDelivered: true }) as never
   })
   on('ui.copy', (_, e) => {
     fake.copies.push(String((e as { text?: unknown }).text ?? ''))

@@ -68,6 +68,7 @@ Katheryne 用 Haiku 读这个项目的对话，把需要你本人处理的事抽
   "updatedAt": "2026-11-29T09:29:31Z",
   "doc": { "label": "待办文档", "url": "https://docs.example.com/todo" },
   "owner": "记账对话",
+  "ownerSession": "local_0000…",
   "items": [
     {
       "id": "Q-1",
@@ -106,7 +107,8 @@ Katheryne 用 Haiku 读这个项目的对话，把需要你本人处理的事抽
 |---|---|
 | `updatedAt` | 文件最后更新的时间。超过 24 小时没变，面板会标黄。 |
 | `doc` | 可选。一个外部文档链接，显示在组头，写成「打开<label> ↗」。也可以只写网址字符串。 |
-| `owner` | 可选。谁在维护这份文件。点「回复」时，提示里会说「去<owner>里粘贴」。 |
+| `owner` | 可选。谁在维护这份文件，提示里用这个名字。 |
+| `ownerSession` | 可选。维护这份文件的会话，写法和 SendMessage 工具认的一样（会话 id 或名字）。写了的话，点「回复」会在这一条下面展开输入框，回车后直接把回复发给那个会话；发不出去会自动复制并提示原因。没写就只复制，提示「去<owner>里粘贴」。 |
 | `items[].kind` | `ask`（要问 / 回复）、`decide`（要你定）或 `later`（到时点头）。 |
 | `items[].status` | `open` 或 `done`。`done` 的条目进「最近已办完」，最好写上 `doneAt` 和 `doneNote`。 |
 | 其余字段 | 都可以不写。没写的就不显示。 |
