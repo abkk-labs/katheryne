@@ -1225,19 +1225,24 @@ export const register: Register = on => {
           </Box>
         </Box>
       ) : null
-    const sep = (k: string) => (
-      <Text key={k} dimColor>
-        ·
-      </Text>
-    )
     // 能点的文字：链接色（完成用 success，忽略用次要色）
-    const linkBtn = (key: string, label: string, run: () => unknown, tone: Tone = 'link') => (
-      <Button key={key} label={label} plain onPress={() => run()}>
-        <Text color={tone === 'success' ? 'success' : tone === 'link' ? LINK : undefined} dimColor={tone === 'quiet'}>
-          {label}
-        </Text>
-      </Button>
-    )
+    // 桌面版画原生按钮时会丢掉按钮里文字的颜色，所以在按钮外面放一个带颜色的「›」做记号（Button 外的 Text 颜色桌面版能画出来）；
+    // 按钮里也放带颜色的文字、不设 label，终端里整段是彩色的
+    const linkBtn = (key: string, label: string, run: () => unknown, tone: Tone = 'link') => {
+      const color = tone === 'success' ? 'success' : tone === 'link' ? LINK : undefined
+      return (
+        <Box key={`lb-${key}`} flexDirection="row">
+          <Text color={color} dimColor={tone === 'quiet'}>
+            ›
+          </Text>
+          <Button key={key} plain onPress={() => run()}>
+            <Text color={color} dimColor={tone === 'quiet'}>
+              {label}
+            </Text>
+          </Button>
+        </Box>
+      )
+    }
     const plainText = (md: string) =>
       md
         .replace(/\*\*([^*]+)\*\*/g, '$1')
@@ -1251,7 +1256,8 @@ export const register: Register = on => {
     }
 
     const itemView = (v: View, n: number | string) => {
-      const isOpenDetail = openIds.includes(v.key)
+      // 默认展开；expanded 里记的是被收起的条目
+      const isOpenDetail = !openIds.includes(v.key)
       const isFwdOpen = fwdIds.includes(v.key)
       const chat = v.origin.type === 'chat' ? v.origin.item : undefined
       const here = chat ? chat.sessionId === sessionId : false
@@ -1312,7 +1318,6 @@ export const register: Register = on => {
       const arrow = isOpenDetail ? ' ▾' : ' ▸'
       const titleRoom = width - idCols - 2
       const isClipped = cols(`${n}. ${v.title}`) > titleRoom
-      const titleLabel = `${clipCols(`${n}. ${v.title}`, titleRoom)}${arrow}`
       // 背景收起时最多两行：按面板宽度估算两行能放多少
       const bgFlat = v.background ? plainText(v.background) : ''
       const bgRoom = 2 * (width - INDENT - cols('背景：')) - 8
@@ -1322,10 +1327,12 @@ export const register: Register = on => {
         <Box key={`it-${v.key}`} flexDirection="column" marginTop={GAP_ITEM} rowGap={GAP_IN}>
           <Box flexDirection="row" columnGap={1}>
             <Box flexGrow={1} flexShrink={1}>
-              <Button key={`open-${v.key}`} label={titleLabel} plain onPress={() => toggleDetail(v.key)}>
-                <Text bold>{clipCols(`${n}. ${v.title}`, titleRoom)}</Text>
+              <Box flexDirection="row">
+                <Button key={`open-${v.key}`} plain onPress={() => toggleDetail(v.key)}>
+                  <Text bold>{clipCols(`${n}. ${v.title}`, titleRoom)}</Text>
+                </Button>
                 <Text color={LINK}>{arrow}</Text>
-              </Button>
+              </Box>
             </Box>
             <Text dimColor>{v.id}</Text>
           </Box>
@@ -1372,11 +1379,8 @@ export const register: Register = on => {
                 )}
               </Box>
             )}
-            <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} marginTop={GAP_IN}>
-              {actions.flatMap((a, i) => [
-                ...(i > 0 ? [sep(`sep-${a.key}`)] : []),
-                linkBtn(a.key, a.label, () => a.run(), a.tone),
-              ])}
+            <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2} marginTop={GAP_IN}>
+              {actions.map(a => linkBtn(a.key, a.label, () => a.run(), a.tone))}
             </Box>
           </Box>
         </Box>

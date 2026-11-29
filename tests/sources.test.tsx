@@ -143,14 +143,14 @@ test('手动添加：面板「＋」和 /katheryne add 都能加，进当前项�
   const r = (await $.command.run({ command: 'katheryne', args: 'add 问 找小王要上周的会议纪要' } as never)) as { text?: string }
   expect(r.text).toContain('已添加 C-1')
   const b = (await ui.findAll({ type: 'Button' })).map(x => String(x.props?.label ?? ''))
-  expect(b).toContain('A1. 下周的分享要不要改成线上 ▸')
-  expect(b).toContain('1. 找小王要上周的会议纪要 ▸')
+  expect(b).toContain('A1. 下周的分享要不要改成线上')
+  expect(b).toContain('1. 找小王要上周的会议纪要')
   const t = await texts(ui)
   expect(t).toContain('notes')
   expect(t.some(x => /还没有东西可列/.test(x))).toBe(false)
   // 手动条目也能完成
   await ui.press({ key: 'done-c-C-1' })
-  expect((await ui.findAll({ type: 'Button' })).some(x => String(x.props?.label) === '1. 找小王要上周的会议纪要 ▸')).toBe(false)
+  expect((await ui.findAll({ type: 'Button' })).some(x => String(x.props?.label) === '1. 找小王要上周的会议纪要')).toBe(false)
   await ui.unmount()
 })
 

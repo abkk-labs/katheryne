@@ -73,9 +73,9 @@ test('默认排版：接近待办文档；能点的文字用链接色，和正�
   expect(t).toContain('A. 现在就能定')
   expect(t).toContain('B. 到时请你点头')
   expect(t.some(x => /^三、最近已办完 · 1$/.test(x))).toBe(true)
-  expect(b).toContain('1. 找设计：确认首页配色 ▸')
-  expect(b).toContain('A1. 下周发版要不要延期 ▸')
-  expect(b).toContain('B1. 删除旧测试环境 ▸')
+  expect(b).toContain('1. 找设计：确认首页配色')
+  expect(b).toContain('A1. 下周发版要不要延期')
+  expect(b).toContain('B1. 删除旧测试环境')
   expect(t).toContain('Q-3')
   expect(f).toContain('找谁：设计')
   expect(f).toContain('背景：首页改版有两套配色，要设计定一套')
@@ -87,11 +87,12 @@ test('默认排版：接近待办文档；能点的文字用链接色，和正�
   // 标签是次要色、正文是主色
   const label = await ui.find({ type: 'Text', text: '找谁：' })
   expect(label?.props?.dimColor).toBe(true)
-  // 链接和转发原文在展开里
-  expect(t).not.toContain('可直接转发：')
-  expect(t).not.toContain('配色稿：')
+  // 默认展开：链接和转发原文都在
+  expect(t).toContain('可直接转发：')
+  expect(t).toContain('配色稿：')
   // 操作：安静的次要色文字，没有主按钮
-  expect(b.slice(b.indexOf('1. 找设计：确认首页配色 ▸') + 1, b.indexOf('1. 找设计：确认首页配色 ▸') + 5)).toEqual(['复制转发', '完成', '忽略', '回复'])
+  const i0 = b.indexOf('复制转发')
+  expect(b.slice(i0, i0 + 4)).toEqual(['复制转发', '完成', '忽略', '回复'])
   const all = await ui.findAll({ type: 'Button' })
   expect(all.some(x => x.props?.variant === 'primary')).toBe(false)
   // 能点的文字和正文分开：复制转发 / 回复 / ▸ 用链接色，完成用 success，忽略用次要色
@@ -103,7 +104,12 @@ test('默认排版：接近待办文档；能点的文字用链接色，和正�
   expect(await colorOf('回复')).toBe('suggestion')
   expect(await colorOf('完成')).toBe('success')
   expect(await colorOf('忽略')).toBe('dim')
-  expect(await colorOf(' ▸')).toBe('suggestion')
+  expect(await colorOf(' ▾')).toBe('suggestion')
+  // 按钮外面的彩色记号「›」：桌面版会丢掉按钮里文字的颜色，靠它区分能点的东西
+  const marks = (await ui.findAll({ type: 'Text', text: /^›$/ })).map(x => (x.props?.dimColor ? 'dim' : x.props?.color))
+  expect(marks).toContain('suggestion')
+  expect(marks).toContain('success')
+  expect(marks).toContain('dim')
   expect((await ui.find({ type: 'Text', text: '1. 找设计：确认首页配色' }))?.props?.bold).toBe(true)
   // 正文和标签颜色不变
   expect((await ui.find({ type: 'Text', text: '设计' }))?.props?.color).toBeUndefined()
@@ -115,23 +121,26 @@ test('默认排版：接近待办文档；能点的文字用链接色，和正�
   await ui.unmount()
 })
 
-test('长背景收起时截到约两行，带「展开 ▸」；展开后全文', async ($, on) => {
+test('长背景：默认展开看全文；收起后截到约两行，带「展开 ▸」', async ($, on) => {
   const { clock, fake } = setup(on, { store: STORE })
   const LONG = '这是一段很长的背景说明，'.repeat(10) + '结尾在这里'
   const data = { ...LEDGER, items: LEDGER.items.map(i => (i.id === 'Q-3' ? { ...i, background: LONG } : i)) }
   fake.files[LEDGER_JSON] = { text: JSON.stringify(data), mtimeMs: NOW - 1000 }
   const ui = await open($, clock, 44)
+  // 默认展开：全文
+  expect(await mds(ui)).toContain('结尾在这里')
+  // 收起后截到约两行，带「展开 ▸」
+  await ui.press({ key: 'open-f-acme-Q-3' })
   expect((await texts(ui)).some(x => x.includes('结尾在这里'))).toBe(false)
   await ui.press({ key: 'bgmore-f-acme-Q-3' })
   expect(await mds(ui)).toContain('结尾在这里')
   await ui.unmount()
 })
 
-test('点标题展开详情：链接、可直接转发；再点收起', async ($, on) => {
+test('默认展开；点标题收起（只剩标题、关键字段和操作），再点展开', async ($, on) => {
   const { clock, fake } = setup(on, { store: STORE })
   fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
   const ui = await open($, clock)
-  await ui.press({ key: 'open-f-acme-Q-3' })
   let t = await texts(ui)
   expect(await fields(ui)).toContain('找谁：设计')
   expect(t).toContain('配色稿：')
@@ -143,6 +152,10 @@ test('点标题展开详情：链接、可直接转发；再点收起', async ($
   await ui.press({ key: 'open-f-acme-Q-3' })
   t = await texts(ui)
   expect(t).not.toContain('可直接转发：')
+  expect(t).not.toContain('配色稿：')
+  expect(t).toContain(' ▸')
+  await ui.press({ key: 'open-f-acme-Q-3' })
+  expect(await texts(ui)).toContain('可直接转发：')
   await ui.unmount()
 })
 
