@@ -1,0 +1,1 @@
+{ "name": "katheryne", "version": "0.11.0", "description": "Katheryne：把需要你本人处理的事（去问/回复、现在能定、到时点头）整理成一张清单，常驻在对话旁的面板里", "types": "./types/index.d.ts" }

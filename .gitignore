@@ -1,0 +1,20 @@
+# 插件运行数据都在 ~/.claude 下，不在这个文件夹里；这里再挡一层，防止误拷进来
+store/
+*.store.json
+katheryne-data/
+*-events.jsonl
+*.jsonl
+
+# 密钥、本地设置
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+
+# 系统和编辑器
+.DS_Store
+node_modules/
+*.log
+*.bak
+*.bak-*

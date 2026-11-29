@@ -1,0 +1,1675 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { FileData, FileItem, FileLink, FileMark, Item, Kind, ProjectInfo, SourceCfg, SourceMode } from '../types'
+
+const PANE = 'katheryne'
+const MODEL = 'haiku'
+const MIN = 60 * 1000
+const DAY = 24 * 60 * MIN
+
+// 跨会话扫描
+const SCAN_EVERY = 5 * MIN // 每 5 分钟看一次
+const SCAN_WINDOW = 2 * DAY // 只看 2 天内有更新的会话
+const LIST_WINDOW = 14 * DAY // 「来源」里列出 14 天内活跃过的项目
+const MAX_PER_PASS = 6 // 每轮最多处理几个会话（每个一次模型调用）
+const FIRST_LOOK = 1_500_000 // 第一次看某个会话：只读最后 1.5MB
+const MAX_READ = 3_000_000 // 单次最多读 3MB（上限 4MiB）
+const MIN_GROWTH = 1500 // 新增不到这么多字节就先不看
+
+
+const items = atom({ plugin: 'katheryne', key: 'items' } as const, [], { shape: 'items-3' })
+const files = atom({ plugin: 'katheryne', key: 'files' } as const, [], { shape: 'files-3' })
+const fileMarks = atom({ plugin: 'katheryne', key: 'fileMarks' } as const, {} as Record<string, FileMark>)
+const sources = atom({ plugin: 'katheryne', key: 'sources' } as const, {} as Record<string, SourceCfg>)
+const projects = atom({ plugin: 'katheryne', key: 'projects' } as const, [] as ProjectInfo[])
+const busy = atom({ plugin: 'katheryne', key: 'busy' } as const, false)
+const showClosed = atom({ plugin: 'katheryne', key: 'showClosed' } as const, false)
+const showOff = atom({ plugin: 'katheryne', key: 'showOff' } as const, false)
+const showSources = atom({ plugin: 'katheryne', key: 'showSources' } as const, false)
+const note = atom({ plugin: 'katheryne', key: 'note' } as const, '')
+const expanded = atom({ plugin: 'katheryne', key: 'expanded' } as const, [] as string[])
+const fwdOpen = atom({ plugin: 'katheryne', key: 'fwdOpen' } as const, [] as string[])
+const crossNote = atom({ plugin: 'katheryne', key: 'crossNote' } as const, '')
+const showAdd = atom({ plugin: 'katheryne', key: 'showAdd' } as const, false)
+const addKind = atom({ plugin: 'katheryne', key: 'addKind' } as const, 'ask')
+
+const PREFIX: Record<Kind, string> = { ask: 'C', decide: 'D', later: 'L' }
+const KIND_TITLE: Record<Kind, string> = { ask: '要问 / 回复', decide: '要你定', later: '到时点头' }
+const DONE_SHOWN = 5
+const WRITING_GRACE = 30_000 // 记账文件改动后 30 秒内读坏，当作正在写入
+const MODE_LABEL: Record<SourceMode, string> = { off: '关闭', file: '记账文件', extract: '自动抽取' }
+
+type Row = { role: 'user' | 'assistant'; text: string; uuid?: string }
+
+// 后台任务：出错不抛（会话结束或插件重载时，未完成的调用会被拒绝）
+function bg(p: Promise<unknown>) {
+  p.catch(() => undefined)
+}
+
+function basename(p: string) {
+  return p.split('/').filter(Boolean).pop() ?? p
+}
+
+// 工作树归到它所在的项目
+function projectKey(cwd: string) {
+  const i = cwd.indexOf('/.claude/worktrees/')
+  return i >= 0 ? cwd.slice(0, i) : cwd
+}
+
+function cfgOf(all: Record<string, SourceCfg>, key: string): SourceCfg {
+  return all[key] ?? { mode: 'off' }
+}
+
+function defaultFile(key: string) {
+  const slug = basename(key).toLowerCase().replace(/[^a-z0-9一-龥]+/g, '-').replace(/^-|-$/g, '') || 'project'
+  return `.claude/katheryne/${slug}.json`
+}
+
+async function home($: EngineInterface) {
+  return (await $.env.get('HOME')) ?? ''
+}
+
+function absPath(h: string, p: string) {
+  if (p.startsWith('/')) return p
+  return `${h}/${p.startsWith('~/') ? p.slice(2) : p}`
+}
+
+function eventsPathOf(filePath: string) {
+  return filePath.replace(/\.json$/, '') + '-events.jsonl'
+}
+
+async function loadSources($: EngineInterface): Promise<Record<string, SourceCfg>> {
+  const raw = await $.store.get('sources')
+  return typeof raw === 'object' && raw !== null ? (raw as Record<string, SourceCfg>) : {}
+}
+
+async function modeFor($: EngineInterface, key: string): Promise<SourceCfg> {
+  return cfgOf(await loadSources($), key)
+}
+
+async function setSource($: EngineInterface, key: string, mode: SourceMode, file?: string) {
+  const all = { ...(await loadSources($)) }
+  const prev = cfgOf(all, key)
+  all[key] = mode === 'file' ? { mode, file: file ?? prev.file ?? defaultFile(key) } : { mode, file: prev.file }
+  await $.store.set('sources', all)
+  await update($, sources, () => all)
+  if (mode === 'file') await loadFiles($, { force: true })
+  await refreshStatus($)
+}
+
+// ---------- 存储（跨会话，所有会话共用一份） ----------
+
+// 兼容 0.1.0 存的旧格式（kind: decision/comms，text）
+function normalize(raw: unknown): Item | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const o = raw as Record<string, unknown>
+  const kind =
+    o.kind === 'decision' ? 'decide' : o.kind === 'comms' ? 'ask' : (o.kind as Kind | undefined)
+  const title = (o.title ?? o.text) as string | undefined
+  if (!kind || !['ask', 'decide', 'later'].includes(kind) || !title) return undefined
+  const { text: _old, ...rest } = o
+  return { ...(rest as unknown as Item), kind, title }
+}
+
+async function loadAll($: EngineInterface): Promise<Item[]> {
+  const raw = await $.store.get('items')
+  if (!Array.isArray(raw)) return []
+  return raw.map(normalize).filter((i): i is Item => i !== undefined)
+}
+
+async function saveAll($: EngineInterface, list: Item[]) {
+  const kept = list.slice(-300)
+  await $.store.set('items', kept)
+  await update($, items, () => kept)
+  await refreshStatus($)
+}
+
+// 抽取事项属于哪个项目 key（老条目只有显示名，按名字对）
+function keyOfItem(i: Item, known: ProjectInfo[]): string {
+  if (i.projectKey) return i.projectKey
+  const byName = known.find(p => p.name === i.project)
+  return byName?.key ?? `name:${i.project ?? '其他'}`
+}
+
+async function refreshStatus($: EngineInterface) {
+  const list = await read($, items)
+  const fs = await read($, files)
+  const marks = await read($, fileMarks)
+  const all = await read($, sources)
+  const known = await read($, projects)
+  let n = list.filter(i => i.status === 'open' && cfgOf(all, keyOfItem(i, known)).mode === 'extract').length
+  for (const f of fs) {
+    if (cfgOf(all, f.key).mode !== 'file') continue
+    n += f.items.filter(i => i.status === 'open' && !marks[`${f.key}:${i.id}`]).length
+  }
+  void $.ui.status(n === 0 ? undefined : `待处理 ${n} 项`)
+}
+
+async function nextId($: EngineInterface, kind: Kind): Promise<string> {
+  const raw = (await $.store.get('seq')) as Record<string, number> | undefined
+  const seq: Record<string, number> = { C: 0, D: 0, L: 0, ...(raw ?? {}) }
+  const p = PREFIX[kind]
+  seq[p] = (seq[p] ?? 0) + 1
+  await $.store.set('seq', seq)
+  return `${p}-${seq[p]}`
+}
+
+async function setStatus($: EngineInterface, id: string, status: Item['status']) {
+  const list = await loadAll($)
+  const now = await $.clock.now()
+  await saveAll(
+    $,
+    list.map(i =>
+      i.id === id
+        ? { ...i, status, closedAt: status === 'open' ? undefined : now, closedNote: status === 'open' ? undefined : i.closedNote }
+        : i,
+    ),
+  )
+}
+
+// ---------- 记账文件：只读数据文件，完成 / 忽略写事件文件 ----------
+
+const KINDS = ['ask', 'decide', 'later']
+
+function toFileItem(raw: unknown): FileItem | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const o = raw as Record<string, unknown>
+  const s = (k: string) => (typeof o[k] === 'string' && (o[k] as string).trim() ? (o[k] as string).trim() : undefined)
+  const id = s('id')
+  const title = s('title')
+  const kind = s('kind')
+  if (!id || !title || !kind || !KINDS.includes(kind)) return undefined
+  const links: { url: string; label?: string }[] = []
+  if (Array.isArray(o.links)) {
+    for (const l of o.links) {
+      if (typeof l === 'string' && /^https?:\/\//.test(l)) links.push({ url: l })
+      else if (typeof l === 'object' && l !== null) {
+        const url = (l as { url?: unknown }).url
+        const label = (l as { label?: unknown }).label
+        if (typeof url === 'string' && /^https?:\/\//.test(url)) links.push(typeof label === 'string' ? { url, label } : { url })
+      }
+    }
+  }
+  return {
+    id,
+    kind: kind as Kind,
+    title,
+    who: s('who'),
+    background: s('background'),
+    expect: s('expect'),
+    forward: s('forward'),
+    links: links.length ? links : undefined,
+    options: s('options'),
+    suggestion: s('suggestion'),
+    when: s('when'),
+    why: s('why'),
+    status: o.status === 'done' ? 'done' : 'open',
+    doneAt: s('doneAt'),
+    doneNote: s('doneNote'),
+  }
+}
+
+// 文件顶层的外部文档链接：{"doc": {"label", "url"}}，或只写网址
+function docOf(o: Record<string, unknown>): FileLink | undefined {
+  const ok = (u: unknown): u is string => typeof u === 'string' && /^https?:\/\//.test(u)
+  const d = o.doc
+  if (ok(d)) return { url: d }
+  if (typeof d === 'object' && d !== null) {
+    const { url, label } = d as { url?: unknown; label?: unknown }
+    if (ok(url)) return typeof label === 'string' && label.trim() ? { url, label: label.trim().slice(0, 30) } : { url }
+  }
+  return undefined
+}
+
+async function loadFiles($: EngineInterface, opts: { force?: boolean } = {}) {
+  const h = await home($)
+  const all = await loadSources($)
+  const keys = new Set(Object.keys(all))
+  const prev = await read($, files)
+  const next: FileData[] = []
+  let changed = false
+  for (const key of keys) {
+    const cfg = cfgOf(all, key)
+    const old = prev.find(f => f.key === key)
+    if (cfg.mode !== 'file' || !cfg.file) {
+      // 关掉的来源：保留上次读到的内容（默认隐藏）
+      if (old) next.push(old)
+      continue
+    }
+    const path = absPath(h, cfg.file)
+    const name = basename(key)
+    let mtimeMs = 0
+    try {
+      mtimeMs = (await $.fs.stat(path)).mtimeMs
+    } catch {
+      next.push({ key, project: name, path, state: 'missing', items: old?.items ?? [], mtimeMs: 0 })
+      if (old?.state !== 'missing' || old.path !== path) changed = true
+      continue
+    }
+    if (old && old.state === 'ok' && old.path === path && old.mtimeMs === mtimeMs && !opts.force) {
+      next.push(old)
+      continue
+    }
+    changed = true
+    try {
+      const o = JSON.parse(await $.fs.read(path)) as Record<string, unknown>
+      const list = Array.isArray(o.items) ? o.items.map(toFileItem).filter((i): i is FileItem => i !== undefined) : []
+      next.push({
+        key,
+        project: name,
+        path,
+        state: 'ok',
+        updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : undefined,
+        doc: docOf(o),
+        owner: typeof o.owner === 'string' && o.owner.trim() ? o.owner.trim().slice(0, 40) : undefined,
+        items: list,
+        mtimeMs,
+      })
+    } catch (err) {
+      // 刚改过、读出来是坏的：多半是记账对话正写到一半，先沿用上次的内容，过一会儿再读
+      const now = await $.clock.now()
+      if (old && old.state === 'ok' && old.path === path && now - mtimeMs < WRITING_GRACE) {
+        next.push({ ...old, mtimeMs: -1 })
+        continue
+      }
+      next.push({ key, project: name, path, state: 'bad', error: String(err).slice(0, 120), items: old?.items ?? [], mtimeMs })
+    }
+  }
+  if (!changed && next.length === prev.length) return
+  await update($, files, () => next)
+
+  // 文件里已经办完、或已经拿掉的条目，本地标记就不用留了
+  const marks = { ...(await read($, fileMarks)) }
+  let dropped = false
+  for (const mk of Object.keys(marks)) {
+    const cut = mk.lastIndexOf(':')
+    const key = mk.slice(0, cut)
+    const id = mk.slice(cut + 1)
+    const f = next.find(x => x.key === key)
+    if (!f || f.state !== 'ok') continue
+    const it = f.items.find(i => i.id === id)
+    if (!it || it.status === 'done') {
+      delete marks[mk]
+      dropped = true
+    }
+  }
+  if (dropped) {
+    await $.store.set('fileMarks', marks)
+    await update($, fileMarks, () => marks)
+  }
+  await refreshStatus($)
+}
+
+async function appendEvent($: EngineInterface, path: string, ev: Record<string, unknown>) {
+  let prev = ''
+  try {
+    prev = await $.fs.read(path)
+  } catch {
+    prev = ''
+  }
+  if (prev && !prev.endsWith('\n')) prev += '\n'
+  await $.fs.write(path, prev + JSON.stringify(ev) + '\n')
+}
+
+async function markFileItem($: EngineInterface, key: string, id: string, action: 'done' | 'dismiss' | 'undo') {
+  const f = (await read($, files)).find(x => x.key === key)
+  if (!f) return
+  const now = await $.clock.now()
+  try {
+    await appendEvent($, eventsPathOf(f.path), { id, action, at: new Date(now).toISOString() })
+  } catch (err) {
+    $.ui.toast(`没写进记账文件，${id} 没有标记，请重试（${String(err).slice(0, 60)}）`)
+    return
+  }
+  const marks = { ...(await read($, fileMarks)) }
+  const mk = `${key}:${id}`
+  if (action === 'undo') delete marks[mk]
+  else marks[mk] = { action, at: now }
+  await $.store.set('fileMarks', marks)
+  await update($, fileMarks, () => marks)
+  await refreshStatus($)
+  $.ui.toast(action === 'undo' ? `已撤销 ${id}` : `${id} 已标记${action === 'done' ? '完成' : '忽略'}，记账对话下次同步`)
+}
+
+// ---------- 自动抽取（来源类型为「自动抽取」的项目） ----------
+
+const SYSTEM = `你是一个"待办整理员"，替用户维护一份待办清单。你会看到一段用户与 AI 助手的对话片段，以及清单里现有的未完成事项。
+只找出需要【用户本人】亲自处理的事项，分三类：
+- ask（需要你去问 / 回复的）：用户要去找其他人（同事、运维、后端、运营、上级、外部合作方等）询问、回复、转发、催进度、确认。
+- decide（现在就能定）：AI 或他人在等用户拍板、选择、确认，现在就能回答。
+- later（到时请你点头）：要等某个时间点或某个前提满足后，用户才需要点头（如"等抽样跑完再定""12-03 之后删除前再确认"）。
+
+不要提取：AI 自己会做的事；已在对话中得到答复/解决的；泛泛建议；纯技术细节。宁缺毋滥。
+不要重复已有事项（即使措辞不同，说的是同一件事也算重复）。如果对话显示某个已有事项已处理（用户做了决定、说已经发了/问了、或针对该编号作了回复），放进 resolved，并用一句话写结果。
+
+字段要求（都用中文，简洁、写给用户本人看，用"你"称呼）：
+- title：一句话标题，不超过 30 字，像"回小王：方案的三条意见已改完""下周发版要不要延期"。
+- background：一两句话说清来龙去脉，不超过 120 字。
+- ask 额外填：who（找谁）、expect（要对方回什么）、forward（可直接复制转发给对方的完整文字；对话里如果已有拟好的转发文字就原样照抄，没有就根据对话事实写一段礼貌、可直接发出的消息，带上对话里出现的相关链接）。
+- decide 额外填：options（可选项，用" / "分隔）、suggestion（AI 的建议，若对话里有）。
+- later 额外填：when（什么时候/什么条件下）、why（为什么要你点头，如"删除不可逆"）。
+- links：对话里与该事项相关的文档链接（没有就空数组）。
+- msg：来源消息编号（如 "m3"）。
+
+只输出 JSON，不要任何其他文字：
+{"items":[{"kind":"ask","title":"","who":"","background":"","expect":"","forward":"","links":[],"msg":"m2"},{"kind":"decide","title":"","background":"","options":"","suggestion":"","links":[],"msg":"m4"},{"kind":"later","title":"","background":"","when":"","why":"","links":[],"msg":"m5"}],"resolved":[{"id":"D-3","note":"你选了按建议处理"}]}
+没有任何变化时输出 {"items":[],"resolved":[]}`
+
+type RawItem = {
+  kind?: string
+  title?: string
+  who?: string
+  background?: string
+  expect?: string
+  forward?: string
+  options?: string
+  suggestion?: string
+  when?: string
+  why?: string
+  links?: unknown
+  msg?: string
+}
+type Extracted = { items?: RawItem[]; resolved?: ({ id?: string; note?: string } | string)[] }
+
+function parseJson(text: string): Extracted | undefined {
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) return undefined
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as Extracted
+  } catch {
+    return undefined
+  }
+}
+
+function clip(text: string, max: number) {
+  return text.length > max ? text.slice(0, max) + '…' : text
+}
+
+function str(v: unknown, max: number): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const t = v.trim()
+  return t ? clip(t, max) : undefined
+}
+
+function describe(i: Item): string {
+  const parts = [`${i.id} ${i.title}`]
+  if (i.who) parts.push(`找谁：${i.who}`)
+  if (i.when) parts.push(`时间：${i.when}`)
+  if (i.background) parts.push(`背景：${clip(i.background, 80)}`)
+  return parts.join('；')
+}
+
+type IngestResult = { ok: true; added: number; closed: number } | { ok: false; reason: string }
+
+// 把一段对话交给模型整理，合并进清单。优先保留最新的消息。
+async function ingest(
+  $: EngineInterface,
+  src: { sessionId: string; label: string; key: string; rows: Row[] },
+): Promise<IngestResult> {
+  const byTag = new Map<string, string>()
+  let budget = 16000
+  const picked: string[] = []
+  for (let idx = src.rows.length - 1; idx >= 0; idx--) {
+    const m = src.rows[idx] as Row
+    const body = clip(m.text.trim(), 3000)
+    if (budget - body.length < 0) break
+    budget -= body.length
+    const tag = `m${idx + 1}`
+    if (m.uuid) byTag.set(tag, m.uuid)
+    picked.unshift(`[${tag}] ${m.role === 'user' ? '用户' : 'AI'}：${body}`)
+  }
+  if (picked.length === 0) return { ok: true, added: 0, closed: 0 }
+
+  // 只拿同一项目的未完成事项给模型对照
+  const known = await read($, projects)
+  const open = (await loadAll($)).filter(i => i.status === 'open' && keyOfItem(i, known) === src.key)
+  const openText = open.length === 0 ? '（无）' : open.map(describe).join('\n')
+
+  const reply = await $.model.complete({
+    model: MODEL,
+    system: SYSTEM,
+    prompt: `【清单里现有的未完成事项】\n${openText}\n\n【新的对话片段，来自会话「${src.label}」】\n${picked.join('\n\n')}`,
+    maxTokens: 4000,
+    timeoutMs: 120000,
+  })
+  if (!reply.isAnswered) return { ok: false, reason: reply.reason }
+  const parsed = parseJson(reply.text)
+  if (!parsed) return { ok: false, reason: '模型输出不是 JSON' }
+
+  // 重新读一次，避免覆盖这期间写入的内容
+  let list = await loadAll($)
+  const now = await $.clock.now()
+  const resolved = new Map<string, string | undefined>()
+  for (const r of parsed.resolved ?? []) {
+    if (typeof r === 'string') resolved.set(r.trim(), undefined)
+    else if (r.id) resolved.set(String(r.id).trim(), str(r.note, 80))
+  }
+  let closed = 0
+  list = list.map(i => {
+    if (i.status !== 'open' || !resolved.has(i.id)) return i
+    closed += 1
+    return { ...i, status: 'done', closedAt: now, closedNote: resolved.get(i.id) }
+  })
+
+  let added = 0
+  for (const raw of parsed.items ?? []) {
+    const kind = raw.kind === 'ask' || raw.kind === 'decide' || raw.kind === 'later' ? raw.kind : undefined
+    const title = str(raw.title, 60)
+    if (!kind || !title) continue
+    if (list.some(i => i.status === 'open' && i.title === title)) continue
+    const links = Array.isArray(raw.links)
+      ? raw.links.filter((l): l is string => typeof l === 'string' && /^https?:\/\//.test(l)).slice(0, 5)
+      : []
+    list.push({
+      id: await nextId($, kind),
+      kind,
+      title,
+      background: str(raw.background, 300),
+      who: kind === 'ask' ? str(raw.who, 40) : undefined,
+      expect: kind === 'ask' ? str(raw.expect, 200) : undefined,
+      forward: kind === 'ask' ? str(raw.forward, 3000) : undefined,
+      options: kind === 'decide' ? str(raw.options, 200) : undefined,
+      suggestion: kind === 'decide' ? str(raw.suggestion, 200) : undefined,
+      when: kind === 'later' ? str(raw.when, 60) : undefined,
+      why: kind === 'later' ? str(raw.why, 120) : undefined,
+      links: links.length ? links : undefined,
+      status: 'open',
+      project: basename(src.key),
+      projectKey: src.key,
+      sessionId: src.sessionId,
+      sessionLabel: src.label,
+      sourceUuid: raw.msg ? byTag.get(raw.msg.trim()) : undefined,
+      createdAt: now,
+    })
+    added += 1
+  }
+
+  await saveAll($, list)
+  return { ok: true, added, closed }
+}
+
+function summary(r: { added: number; closed: number }) {
+  return r.added + r.closed === 0 ? '' : `新增 ${r.added} 项${r.closed ? `，挪进已办完 ${r.closed} 项` : ''}`
+}
+
+// ---------- 当前会话 ----------
+
+let running = false
+
+async function extract($: EngineInterface, opts: { fresh?: boolean } = {}) {
+  if (running) return
+  const key = projectKey(await $.session.root())
+  const cfg = await modeFor($, key)
+  if (cfg.mode !== 'extract') {
+    if (opts.fresh && cfg.mode === 'off') await update($, note, () => `${basename(key)} 的来源是关闭的，可在「来源」里打开`)
+    return
+  }
+  running = true
+  await update($, busy, () => true)
+  try {
+    const sessionId = await $.session.id()
+    const seenKey = `seen:${sessionId}`
+    const seen = opts.fresh ? undefined : ((await $.store.get(seenKey)) as string | undefined)
+
+    let got = await $.session.messages(seen === undefined ? { last: 16 } : { after: seen })
+    if ('deny' in got) got = await $.session.messages({ last: 16 })
+    if ('deny' in got) return
+
+    const rows: Row[] = got
+      .filter(m => m.text.trim() !== '' && m.uuid !== undefined)
+      .map(m => ({ role: m.role, text: m.text, uuid: m.uuid }))
+    const lastUuid = got.at(-1)?.uuid
+    if (rows.length === 0) {
+      if (lastUuid) await $.store.set(seenKey, lastUuid)
+      return
+    }
+
+    const labelKey = `label:${sessionId}`
+    let label = (await $.store.get(labelKey)) as string | undefined
+    if (label === undefined) {
+      const first = await $.session.messages({ last: 4096 })
+      const firstUser = 'deny' in first ? undefined : first.find(m => m.role === 'user' && m.text.trim())
+      label = clip((firstUser?.text ?? '未命名会话').replace(/\s+/g, ' ').trim(), 18)
+      await $.store.set(labelKey, label)
+    }
+
+    const r = await ingest($, { sessionId, label, key, rows })
+    if (!r.ok) {
+      await update($, note, () => `整理失败：${r.reason}`)
+      return
+    }
+    if (lastUuid) await $.store.set(seenKey, lastUuid)
+    await update($, note, () => summary(r))
+  } finally {
+    running = false
+    await update($, busy, () => false)
+  }
+}
+
+// ---------- 本机的会话记录：发现项目、跨会话抽取 ----------
+
+const encoder = new TextEncoder()
+
+// 会话记录文件里的一行 → 标题、cwd 或一条消息
+function parseLine(line: string): { title?: string; titleIsCustom?: boolean; cwd?: string; row?: Row } {
+  let o: Record<string, unknown>
+  try {
+    o = JSON.parse(line) as Record<string, unknown>
+  } catch {
+    return {}
+  }
+  if (o.type === 'custom-title' && typeof o.customTitle === 'string') return { title: o.customTitle, titleIsCustom: true }
+  if (o.type === 'ai-title' && typeof o.aiTitle === 'string') return { title: o.aiTitle }
+  if (o.type !== 'user' && o.type !== 'assistant') return {}
+  const cwd = typeof o.cwd === 'string' ? o.cwd : undefined
+  if (o.isSidechain || o.isMeta || o.isCompactSummary) return { cwd }
+  const m = o.message as { role?: string; content?: unknown } | undefined
+  if (!m) return { cwd }
+  let text = ''
+  if (typeof m.content === 'string') text = m.content
+  else if (Array.isArray(m.content)) {
+    text = m.content
+      .filter((b): b is { type: string; text: string } => typeof b === 'object' && b !== null && (b as { type?: string }).type === 'text')
+      .map(b => b.text)
+      .join('\n')
+  }
+  text = text.trim()
+  // 系统注入的内容（命令回显、提醒、通知）不算对话
+  if (!text || text.startsWith('<')) return { cwd }
+  return { cwd, row: { role: m.role === 'assistant' ? 'assistant' : 'user', text, uuid: typeof o.uuid === 'string' ? o.uuid : undefined } }
+}
+
+function fallbackLabel(dir: string, id: string) {
+  const seg = dir.split('-').filter(Boolean).pop() ?? ''
+  return `${seg || '会话'} · ${id.slice(0, 6)}`
+}
+
+// 一个 ~/.claude/projects 子目录对应的 cwd：读最新记录文件开头一段找 "cwd"，记下来
+async function cwdOfDir($: EngineInterface, root: string, dir: string, file: string): Promise<string | undefined> {
+  const cached = (await $.store.get(`dircwd:${dir}`)) as string | undefined
+  if (cached) return cached
+  try {
+    const head = await $.fs.read(`${root}/${dir}/${file}`, { offset: 0, length: 200_000 })
+    const m = /"cwd":"([^"]+)"/.exec(head)
+    if (m?.[1]) {
+      await $.store.set(`dircwd:${dir}`, m[1])
+      return m[1]
+    }
+  } catch {
+    // 读不到就算了
+  }
+  return undefined
+}
+
+type DirInfo = { dir: string; cwd?: string; files: { name: string; size: number; mtimeMs: number }[]; newest: number }
+
+async function listDirs($: EngineInterface): Promise<{ root: string; dirs: DirInfo[] }> {
+  const root = `${await home($)}/.claude/projects`
+  const dirs: DirInfo[] = []
+  for (const d of await $.fs.list(root)) {
+    if (d.kind !== 'dir') continue
+    let entries
+    try {
+      entries = await $.fs.list(`${root}/${d.name}`)
+    } catch {
+      continue
+    }
+    const fs = entries.filter(f => f.kind === 'file' && f.name.endsWith('.jsonl')).map(f => ({ name: f.name, size: f.size, mtimeMs: f.mtimeMs }))
+    if (fs.length === 0) continue
+    fs.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    dirs.push({ dir: d.name, files: fs, newest: fs[0]?.mtimeMs ?? 0 })
+  }
+  return { root, dirs }
+}
+
+// 列项目：要扫会话目录，比较费事。只在打开「来源」、或有项目开着自动抽取时才扫；
+// 平时（opts.light）只列当前项目和已经设置过来源的项目
+async function refreshProjects($: EngineInterface, opts: { light?: boolean } = {}) {
+  const now = await $.clock.now()
+  const all = await loadSources($)
+  const scan = !opts.light || Object.keys(all).some(k => cfgOf(all, k).mode === 'extract')
+  const { root, dirs } = scan ? await listDirs($) : { root: '', dirs: [] as DirInfo[] }
+  const byKey = new Map<string, ProjectInfo>()
+  for (const p of await read($, projects)) byKey.set(p.key, p)
+  for (const k of Object.keys(all)) if (!byKey.has(k)) byKey.set(k, { key: k, name: basename(k), lastActive: 0 })
+  for (const d of dirs) {
+    if (d.newest < now - LIST_WINDOW) continue
+    const cwd = await cwdOfDir($, root, d.dir, d.files[0]?.name ?? '')
+    if (!cwd) continue
+    const key = projectKey(cwd)
+    const prev = byKey.get(key)
+    if (!prev || prev.lastActive < d.newest) byKey.set(key, { key, name: basename(key), lastActive: d.newest })
+  }
+  const mine = projectKey(await $.session.root())
+  if (!byKey.has(mine)) byKey.set(mine, { key: mine, name: basename(mine), lastActive: now })
+  const list = [...byKey.values()].sort((a, b) => b.lastActive - a.lastActive)
+  await update($, projects, () => list)
+}
+
+let crossRunning = false
+
+async function heartbeat($: EngineInterface) {
+  const me = await $.session.id()
+  const now = await $.clock.now()
+  const alive = ((await $.store.get('alive')) as Record<string, number> | undefined) ?? {}
+  const fresh: Record<string, number> = {}
+  for (const [k, v] of Object.entries(alive)) if (v > now - 10 * MIN) fresh[k] = v
+  fresh[me] = now
+  await $.store.set('alive', fresh)
+}
+
+async function crossScan($: EngineInterface) {
+  if (crossRunning) return
+  crossRunning = true
+  try {
+    const me = await $.session.id()
+    const now = await $.clock.now()
+    const all = await loadSources($)
+    if (!Object.keys(all).some(k => cfgOf(all, k).mode === 'extract')) {
+      await update($, crossNote, () => '')
+      return // 没有任何项目开着自动抽取
+    }
+
+    // 多个会话都装了这个插件时，同一时间只让一个去扫
+    const lock = (await $.store.get('scanLock')) as { owner: string; until: number } | undefined
+    if (lock && lock.owner !== me && lock.until > now) return
+    await $.store.set('scanLock', { owner: me, until: now + 10 * MIN })
+
+    const { root, dirs } = await listDirs($)
+    // 自己也在跑这个插件的会话会自己整理，不重复扫
+    const alive = ((await $.store.get('alive')) as Record<string, number> | undefined) ?? {}
+
+    type Cand = { dir: string; id: string; key: string; path: string; size: number; mtimeMs: number }
+    const cands: Cand[] = []
+    for (const d of dirs) {
+      if (d.newest < now - SCAN_WINDOW) continue
+      const cwd = await cwdOfDir($, root, d.dir, d.files[0]?.name ?? '')
+      if (!cwd) continue
+      const key = projectKey(cwd)
+      if (cfgOf(all, key).mode !== 'extract') continue // 只扫开着自动抽取的项目
+      for (const f of d.files) {
+        if (f.mtimeMs < now - SCAN_WINDOW) continue
+        const id = f.name.slice(0, -'.jsonl'.length)
+        if (id === me || (alive[id] ?? 0) > now - 3 * MIN) continue
+        cands.push({ dir: d.dir, id, key, path: `${root}/${d.dir}/${f.name}`, size: f.size, mtimeMs: f.mtimeMs })
+      }
+    }
+    cands.sort((a, b) => b.mtimeMs - a.mtimeMs)
+
+    const offsets = ((await $.store.get('offsets')) as Record<string, number> | undefined) ?? {}
+    let touched = 0
+    let added = 0
+    let closed = 0
+    let failed = 0
+    for (const c of cands) {
+      if (touched >= MAX_PER_PASS) break
+      const prev = offsets[c.id]
+      let start: number
+      if (prev === undefined || c.size < prev) start = Math.max(0, c.size - FIRST_LOOK)
+      else if (c.size - prev < MIN_GROWTH) continue
+      else start = prev
+      if (c.size - start > MAX_READ) start = c.size - MAX_READ
+      const atLineStart = start === 0 || start === prev
+
+      let text: string
+      try {
+        text = await $.fs.read(c.path, { offset: start, length: c.size - start })
+      } catch {
+        continue
+      }
+      const lastNl = text.lastIndexOf('\n')
+      if (lastNl < 0) continue
+      const tail = text.slice(lastNl + 1)
+      const nextOffset = c.size - encoder.encode(tail).length
+      const lines = text.slice(0, lastNl).split('\n')
+      if (!atLineStart) lines.shift() // 从文件中间开始读，第一行不完整
+
+      const labelKey = `label:${c.id}`
+      let label = (await $.store.get(labelKey)) as string | undefined
+      const isCustom = (await $.store.get(`labelCustom:${c.id}`)) === true
+      let newTitle: string | undefined
+      let newIsCustom = false
+      const rows: Row[] = []
+      for (const line of lines) {
+        const p = parseLine(line)
+        if (p.title && (p.titleIsCustom || (!isCustom && !newIsCustom))) {
+          newTitle = p.title
+          newIsCustom = newIsCustom || Boolean(p.titleIsCustom)
+        }
+        if (p.row) rows.push(p.row)
+      }
+      if (newTitle) {
+        label = clip(newTitle, 24)
+        await $.store.set(labelKey, label)
+        if (newIsCustom) await $.store.set(`labelCustom:${c.id}`, true)
+      }
+      label = label ?? fallbackLabel(c.dir, c.id)
+
+      const textLen = rows.reduce((n, r) => n + r.text.length, 0)
+      if (textLen >= 100) {
+        touched += 1
+        await update($, crossNote, () => `正在整理「${label}」…`)
+        const r = await ingest($, { sessionId: c.id, label: label as string, key: c.key, rows })
+        if (!r.ok) {
+          failed += 1
+          continue // 不前移读到的位置，下轮再试
+        }
+        added += r.added
+        closed += r.closed
+      }
+      offsets[c.id] = nextOffset
+      await $.store.set('offsets', offsets)
+    }
+
+    const at = await $.clock.now()
+    const parts = [`自动抽取：${fmtTime(at).slice(6)} 看过 ${touched} 个有更新的会话`]
+    const s = summary({ added, closed })
+    if (s) parts.push(s)
+    if (failed) parts.push(`${failed} 个失败，下轮重试`)
+    await update($, crossNote, () => parts.join('，'))
+  } catch (err) {
+    await update($, crossNote, () => `扫描其他会话失败：${String(err).slice(0, 80)}`)
+  } finally {
+    await $.store.delete('scanLock')
+    crossRunning = false
+  }
+}
+
+// ---------- 一次性迁移 ----------
+
+// ---------- 手动添加 ----------
+
+const KIND_WORDS: Record<string, Kind> = { 问: 'ask', 回: 'ask', ask: 'ask', 定: 'decide', decide: 'decide', 等: 'later', later: 'later' }
+
+// 「问 找张三确认合同」→ ask；不写类型默认「问」
+function parseAdd(text: string): { kind: Kind; title: string } | undefined {
+  const t = text.trim()
+  if (!t) return undefined
+  const m = /^(\S+)\s+([\s\S]+)$/.exec(t)
+  const k = m ? KIND_WORDS[m[1] as string] : undefined
+  return k && m ? { kind: k, title: (m[2] as string).trim() } : { kind: 'ask', title: t }
+}
+
+async function addManual($: EngineInterface, kind: Kind, title: string) {
+  const root = projectKey(await $.session.root())
+  const now = await $.clock.now()
+  const item: Item = {
+    id: await nextId($, kind),
+    kind,
+    title: clip(title.replace(/\s+/g, ' '), 80),
+    status: 'open',
+    project: basename(root),
+    projectKey: root,
+    sessionId: '',
+    sessionLabel: '',
+    createdAt: now,
+    manual: true,
+  }
+  await saveAll($, [...(await loadAll($)), item])
+  $.ui.toast(`已添加 ${item.id}：${item.title}`)
+  return item
+}
+
+// ---------- 改名前的数据：一次性从旧插件 ai-inbox 的 store 拷过来 ----------
+
+const OLD_STORE = /^ai-inbox_local-mods-[0-9a-f]+\.json$/
+const SKIP_KEYS = new Set(['alive', 'scanLock']) // 临时状态，不搬
+
+async function importOldStore($: EngineInterface) {
+  if (await $.store.get('importedFrom')) return
+  const dir = `${await home($)}/.claude/plugins/store`
+  let entries: { name: string; mtimeMs: number }[] = []
+  try {
+    entries = (await $.fs.list(dir)).filter(f => OLD_STORE.test(f.name))
+  } catch {
+    entries = []
+  }
+  const now = await $.clock.now()
+  const old = entries.sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
+  if (!old) {
+    await $.store.set('importedFrom', { file: null, at: now, keys: 0 })
+    return
+  }
+  let data: Record<string, unknown> = {}
+  try {
+    data = JSON.parse(await $.fs.read(`${dir}/${old.name}`)) as Record<string, unknown>
+  } catch (err) {
+    $.ui.toast(`Katheryne：旧数据读不了，下次启动再试（${String(err).slice(0, 60)}）`)
+    return // 不写标记，下次再试
+  }
+  let n = 0
+  for (const [k, v] of Object.entries(data)) {
+    if (SKIP_KEYS.has(k)) continue
+    if ((await $.store.get(k)) !== undefined) continue // 新插件已经有的不覆盖
+    await $.store.set(k, v)
+    n++
+  }
+  // 旧版没存过来源（靠代码里的预设显示记账文件）：按旧版的约定把来源写进来。
+  // 旧版的约定：项目 <名字> 的记账文件在 ~/.claude/kk-todo/<名字>.json
+  const legacy: Record<string, SourceCfg> = {}
+  if (data.sources === undefined && (await $.store.get('sources')) === undefined) {
+    let ledgers: string[] = []
+    try {
+      ledgers = (await $.fs.list(`${await home($)}/.claude/kk-todo`)).map(f => f.name).filter(x => /^[^/]+\.json$/.test(x))
+    } catch {
+      ledgers = []
+    }
+    const cwds = Object.entries(data)
+      .filter(([k, v]) => k.startsWith('dircwd:') && typeof v === 'string')
+      .map(([, v]) => projectKey(v as string))
+    for (const file of ledgers) {
+      const slug = file.slice(0, -5)
+      const key = cwds.find(c => basename(c).toLowerCase() === slug.toLowerCase())
+      if (key && !legacy[key]) legacy[key] = { mode: 'file', file: `.claude/kk-todo/${file}` }
+    }
+    if (Object.keys(legacy).length) await $.store.set('sources', legacy)
+  }
+  // 旧文件原样留着，不删。几个会话同时启动时可能都在导入：先写完的那个留下记录
+  if (!(await $.store.get('importedFrom'))) await $.store.set('importedFrom', { file: old.name, at: now, keys: n, legacySources: legacy })
+}
+
+// ---------- 起草转发文字（给没有转发文字的「要问 / 回复」事项） ----------
+
+const drafting = new Set<string>()
+
+async function draftForward($: EngineInterface, id: string) {
+  if (drafting.has(id)) return
+  const item = (await loadAll($)).find(i => i.id === id)
+  if (!item) return
+  drafting.add(id)
+  await update($, note, () => `正在起草 ${id} 的转发文字…`)
+  try {
+    const facts = [
+      `事项：${item.title}`,
+      item.who ? `对象：${item.who}` : '',
+      item.background ? `背景：${item.background}` : '',
+      item.expect ? `希望对方回：${item.expect}` : '',
+      (item.links ?? []).length ? `相关链接：${(item.links ?? []).join(' ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const reply = await $.model.complete({
+      model: MODEL,
+      system:
+        '你替用户起草一段发给同事的工作消息（工作聊天私聊）。要求：中文，礼貌、简洁、直接说事，写清楚需要对方做什么、回什么；只用给出的事实，不要编造数字、时间或结论；不确定的地方用「（待补充：…）」标出来；有链接就带上。只输出消息正文，不要任何解释。',
+      prompt: facts,
+      maxTokens: 800,
+      timeoutMs: 60000,
+    })
+    if (!reply.isAnswered || !reply.text.trim()) {
+      await update($, note, () => `起草失败：${reply.isAnswered ? 'empty-reply' : reply.reason}`)
+      return
+    }
+    const text = clip(reply.text.trim(), 3000)
+    const list = await loadAll($)
+    await saveAll($, list.map(i => (i.id === id ? { ...i, forward: text } : i)))
+    await update($, note, () => `${id} 的转发文字已起草，发出前请核对`)
+  } finally {
+    drafting.delete(id)
+  }
+}
+
+// ---------- 注册 ----------
+
+// 按显示宽度截断，末尾加「…」
+function clipCols(text: string, max: number) {
+  if (cols(text) <= max) return text
+  let out = ''
+  for (const c of text) {
+    if (cols(out + c) > max - 1) break
+    out += c
+  }
+  return `${out}…`
+}
+
+// 显示宽度：中日韩全角字符算两格
+function cols(text: string) {
+  let n = 0
+  for (const c of text) n += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1
+  return n
+}
+
+function fmtTime(ms: number) {
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`
+}
+
+// 卡片用的统一视图：记账文件事项和抽取事项都转成它
+type View = {
+  key: string // 渲染用的唯一键
+  id: string
+  kind: Kind
+  title: string
+  who?: string
+  when?: string
+  background?: string
+  expect?: string
+  options?: string
+  suggestion?: string
+  why?: string
+  forward?: string
+  links: { label: string; url: string }[]
+  isOpen: boolean
+  closedText?: string
+  closedAt: number
+  origin: { type: 'file'; key: string; mark?: FileMark } | { type: 'chat'; item: Item }
+}
+
+function linkLabel(url: string) {
+  try {
+    return new URL(url).host
+  } catch {
+    return '链接'
+  }
+}
+
+// 状态点：绿=通过，黄=留意，红=紧急，灰=关闭（三色只用在这里；用主题色，深浅主题都清楚）
+const DOT_COLOR = { green: 'success', yellow: 'warning', red: 'error', gray: 'inactive' } as const
+
+async function runAdd($: EngineInterface, args: string) {
+  const p = parseAdd(args)
+  if (!p) return { text: '用法：/katheryne add [问|定|等] 标题。例：/katheryne add 定 下周发版要不要延期' }
+  const it = await addManual($, p.kind, p.title)
+  return { text: `已添加 ${it.id}（${KIND_TITLE[p.kind]}）：${it.title}` }
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await importOldStore($).catch(() => undefined)
+    await $.command.register({ name: 'katheryne', description: '打开 Katheryne 待处理面板' })
+    await $.command.register({ name: 'katheryne-add', description: '手动加一条：/katheryne-add [问|定|等] 标题（不写类型算「问」）' })
+    await $.command.register({ name: 'inbox', description: '打开 Katheryne 待处理面板（/katheryne 的别名）' })
+    await $.command.register({
+      name: 'katheryne-scan',
+      description: '立即刷新：重读记账文件，整理开着自动抽取的项目',
+    })
+    await $.command.register({
+      name: 'katheryne-source',
+      description: '设置来源：/katheryne-source <项目名> off|file|extract [记账文件路径]；不带参数列出当前设置',
+    })
+
+    const list = await loadAll($)
+    await update($, items, () => list)
+    const marks = ((await $.store.get('fileMarks')) as Record<string, FileMark> | undefined) ?? {}
+    await update($, fileMarks, () => marks)
+    const all = await loadSources($)
+    await update($, sources, () => all)
+    void $.ui.open({ id: PANE, title: 'Katheryne' })
+
+    bg(
+      (async () => {
+        await refreshProjects($, { light: true })
+        await loadFiles($)
+      })(),
+    )
+
+    // 其它会话也可能写入：定时同步；同时报一声“我在”
+    $.clock.every(15000, () => {
+      bg(
+        (async () => {
+          const fresh = await loadAll($)
+          if (JSON.stringify(fresh) !== JSON.stringify(await read($, items))) await update($, items, () => fresh)
+          const m = ((await $.store.get('fileMarks')) as Record<string, FileMark> | undefined) ?? {}
+          if (JSON.stringify(m) !== JSON.stringify(await read($, fileMarks))) await update($, fileMarks, () => m)
+          const s = await loadSources($)
+          if (JSON.stringify(s) !== JSON.stringify(await read($, sources))) await update($, sources, () => s)
+          await loadFiles($)
+          await refreshStatus($)
+        })(),
+      )
+    })
+    bg(heartbeat($))
+    $.clock.every(MIN, () => bg(heartbeat($)))
+
+    // 跨会话抽取（只对开着自动抽取的项目）：启动 20 秒后先扫一轮，之后每 5 分钟；顺带刷新项目列表
+    $.clock.after(20000, () => bg(crossScan($)))
+    $.clock.every(SCAN_EVERY, () => {
+      bg(refreshProjects($, { light: true }))
+      bg(crossScan($))
+    })
+
+    return next(e)
+  })
+
+  for (const command of ['katheryne', 'inbox']) {
+    on('command.run', { command }, async ($, e) => {
+      // /katheryne add … 也能加一条
+      const args = String((e as { args?: unknown }).args ?? '').trim()
+      if (/^add(\s|$)/.test(args)) return runAdd($, args.slice(3))
+      await $.ui.open({ id: PANE, title: 'Katheryne' })
+      return { text: '已打开 Katheryne 面板。' }
+    })
+  }
+  on('command.run', { command: 'katheryne-add' }, async ($, e) => runAdd($, String((e as { args?: unknown }).args ?? '')))
+
+  on('command.run', { command: 'katheryne-scan' }, async $ => {
+    $.clock.after(0, () => {
+      bg(loadFiles($, { force: true }))
+      bg(extract($, { fresh: true }))
+      bg(crossScan($))
+    })
+    return { text: '正在刷新…' }
+  })
+
+  on('command.run', { command: 'katheryne-source' }, async ($, e) => {
+    await refreshProjects($)
+    const known = await read($, projects)
+    const all = await loadSources($)
+    const args = (e.args ?? '').trim().split(/\s+/).filter(Boolean)
+    if (args.length === 0) {
+      const lines = known.map(p => {
+        const c = cfgOf(all, p.key)
+        return `${p.name}：${MODE_LABEL[c.mode]}${c.mode === 'file' && c.file ? `（${c.file}）` : ''}`
+      })
+      return { text: `来源设置：\n${lines.join('\n')}\n\n用法：/katheryne-source <项目名> off|file|extract [记账文件路径]` }
+    }
+    const [name, modeArg, file] = args
+    const mode = modeArg === 'off' || modeArg === 'file' || modeArg === 'extract' ? modeArg : undefined
+    const p = known.find(x => x.name === name || x.key === name)
+    if (!p || !mode) return { text: `没认出来。用法：/katheryne-source <项目名> off|file|extract [记账文件路径]\n项目：${known.map(x => x.name).join('、')}` }
+    await setSource($, p.key, mode, file)
+    const c = cfgOf(await loadSources($), p.key)
+    return { text: `${p.name} 的来源已设为「${MODE_LABEL[mode]}」${mode === 'file' ? `：${c.file}` : ''}` }
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined && !e.isAborted) {
+      $.clock.after(0, () => bg(extract($)))
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button, Link, Markdown, Select, Input } = $.ui.resolve(e)
+    const list = await read($, items)
+    const fileList = await read($, files)
+    const marks = await read($, fileMarks)
+    const all = await read($, sources)
+    const known = await read($, projects)
+    const isBusy = await read($, busy)
+    const withClosed = await read($, showClosed)
+    const withOff = await read($, showOff)
+    const withSources = await read($, showSources)
+    const msg = await read($, note)
+    const openIds = await read($, expanded)
+    const fwdIds = await read($, fwdOpen)
+    const cross = await read($, crossNote)
+    const isAdding = await read($, showAdd)
+    const kindToAdd = await read($, addKind)
+    const sessionId = await $.session.id()
+    const root = await $.session.root()
+    const now = await $.clock.now()
+
+    const dot = (color: keyof typeof DOT_COLOR, _alt: string) => (
+      <Text color={DOT_COLOR[color]}>
+        ●
+      </Text>
+    )
+    const nameOf = (key: string) => known.find(p => p.key === key)?.name ?? (key.startsWith('name:') ? key.slice(5) : basename(key))
+    const isOn = (key: string) => {
+      const m = cfgOf(all, key).mode
+      return m !== 'off'
+    }
+
+    // ---- 组装视图，按项目分组 ----
+    const groups = new Map<string, View[]>()
+    const push = (key: string, v: View) => {
+      const g = groups.get(key) ?? []
+      g.push(v)
+      groups.set(key, g)
+    }
+    for (const f of fileList) {
+      if (cfgOf(all, f.key).mode === 'file') groups.set(f.key, groups.get(f.key) ?? [])
+      for (const it of f.items) {
+        const mark = marks[`${f.key}:${it.id}`]
+        const doneAt = it.doneAt ? Date.parse(it.doneAt) : NaN
+        push(f.key, {
+          key: `f-${f.project}-${it.id}`,
+          id: it.id,
+          kind: it.kind,
+          title: it.title,
+          who: it.who,
+          when: it.when,
+          background: it.background,
+          expect: it.expect,
+          options: it.options,
+          suggestion: it.suggestion,
+          why: it.why,
+          forward: it.forward,
+          links: (it.links ?? []).map(l => ({ url: l.url, label: l.label ?? linkLabel(l.url) })),
+          isOpen: it.status === 'open' && !mark,
+          closedText:
+            it.status === 'done' ? it.doneNote : mark ? `已标记${mark.action === 'done' ? '完成' : '忽略'}，等记账对话同步` : undefined,
+          closedAt: it.status === 'done' ? (Number.isNaN(doneAt) ? 0 : doneAt) : (mark?.at ?? 0),
+          origin: { type: 'file', key: f.key, mark },
+        })
+      }
+    }
+    for (const i of list) {
+      push(keyOfItem(i, known), {
+        key: `c-${i.id}`,
+        id: i.id,
+        kind: i.kind,
+        title: i.title,
+        who: i.who,
+        when: i.when,
+        background: i.background,
+        expect: i.expect,
+        options: i.options,
+        suggestion: i.suggestion,
+        why: i.why,
+        forward: i.forward,
+        links: (i.links ?? []).map(url => ({ url, label: linkLabel(url) })),
+        isOpen: i.status === 'open',
+        closedText: i.status === 'done' ? (i.closedNote ?? '已办完') : i.status === 'dismissed' ? '已忽略' : undefined,
+        closedAt: i.closedAt ?? 0,
+        origin: { type: 'chat', item: i },
+      })
+    }
+    const latest = (vs: View[]) => Math.max(0, ...vs.map(v => (v.origin.type === 'chat' ? v.origin.item.createdAt : 0)))
+    const allKeys = [...groups.keys()]
+    // 关掉的来源：抽出来的条目默认隐藏；手动加的不受来源开关影响
+    const isManual = (v: View) => v.origin.type === 'chat' && v.origin.item.manual === true
+    const hiddenCount = allKeys.filter(k => !isOn(k)).reduce((n, k) => n + (groups.get(k) ?? []).filter(v => v.isOpen && !isManual(v)).length, 0)
+    if (!withOff) for (const k of allKeys) if (!isOn(k)) groups.set(k, (groups.get(k) ?? []).filter(isManual))
+    const visibleKeys = allKeys.filter(k => withOff || isOn(k) || (groups.get(k) ?? []).length > 0)
+    const mode = (k: string) => cfgOf(all, k).mode
+    const order = visibleKeys.sort((a, b) => {
+      if ((mode(a) === 'file') !== (mode(b) === 'file')) return mode(a) === 'file' ? -1 : 1
+      if (isOn(a) !== isOn(b)) return isOn(a) ? -1 : 1
+      return latest(groups.get(b) ?? []) - latest(groups.get(a) ?? [])
+    })
+    const visibleOpen = order.flatMap(k => (groups.get(k) ?? []).filter(v => v.isOpen && (isOn(k) || isManual(v))))
+    const count = (vs: View[], k: Kind) => vs.filter(v => v.kind === k).length
+
+    if (e.props.placement === 'widget') {
+      return (
+        <Box flexDirection="column">
+          <Text bold>待处理 {visibleOpen.length}</Text>
+          <Text dimColor>
+            要问 {count(visibleOpen, 'ask')} · 要定 {count(visibleOpen, 'decide')} · 到时 {count(visibleOpen, 'later')}
+          </Text>
+        </Box>
+      )
+    }
+
+    const flip = (ids: string[], key: string) => (ids.includes(key) ? ids.filter(x => x !== key) : [...ids, key])
+    const toggleDetail = (key: string) => update($, expanded, ids => flip(ids, key))
+    const toggleFwd = (key: string) => update($, fwdOpen, ids => flip(ids, key))
+
+    // ---- 默认排版：照待办文档的样子，不用边框，靠粗体、灰字、缩进和空行分层 ----
+    const width = Math.max(24, e.props.bodyColumns)
+    const bullet = (k: string, label: string, value?: string, opts?: { truncate?: boolean; accent?: boolean }) =>
+      value ? (
+        <Text key={k} wrap={opts?.truncate ? 'truncate-end' : undefined}>
+          <Text bold dimColor={!opts?.accent} color={opts?.accent ? 'success' : undefined}>
+            {label}：
+          </Text>
+          {value}
+        </Text>
+      ) : null
+    const sep = (k: string) => (
+      <Text key={k} dimColor>
+        ·
+      </Text>
+    )
+    // 收起时第 2 行显示的关键字段
+    const keyField = (v: View): [string, string | undefined] =>
+      v.kind === 'ask' ? ['要对方回', v.expect] : v.kind === 'decide' ? ['建议', v.suggestion] : ['什么时候', v.when]
+    const replyHint = (v: View) => {
+      const f = v.origin.type === 'file' ? fileList.find(x => x.key === (v.origin as { key: string }).key) : undefined
+      return f?.owner ? `已复制，去${f.owner}里粘贴` : '已复制，去维护这份清单的对话里粘贴'
+    }
+
+    const itemView = (v: View, n: number | string) => {
+      const isOpenDetail = openIds.includes(v.key)
+      const isFwdOpen = fwdIds.includes(v.key)
+      const chat = v.origin.type === 'chat' ? v.origin.item : undefined
+      const here = chat ? chat.sessionId === sessionId : false
+      const fwd = v.forward ?? ''
+      const fwdLines = fwd.split('\n').filter(l => l.trim() !== '')
+      const isLongFwd = fwdLines.length > 2 || fwd.length > 140
+      const shownFwd = isFwdOpen || !isLongFwd ? fwdLines : [clip(fwdLines.slice(0, 2).join(' '), 140)]
+      const fileKey = v.origin.type === 'file' ? v.origin.key : ''
+      const [kLabel, kValue] = keyField(v)
+      const actions: { key: string; label: string; strong?: boolean; run: () => unknown }[] = []
+      if (fileKey) {
+        actions.push({ key: `done-${v.key}`, label: '完成', strong: true, run: () => markFileItem($, fileKey, v.id, 'done') })
+        actions.push({ key: `dismiss-${v.key}`, label: '忽略', run: () => markFileItem($, fileKey, v.id, 'dismiss') })
+      }
+      if (chat) {
+        actions.push({ key: `done-${v.key}`, label: '完成', strong: true, run: () => setStatus($, chat.id, 'done') })
+        actions.push({ key: `dismiss-${v.key}`, label: '忽略', run: () => setStatus($, chat.id, 'dismissed') })
+      }
+      if (v.kind === 'ask' && chat && !chat.manual && fwd && isOpenDetail) {
+        actions.push({ key: `draft-${v.key}`, label: '重新起草', run: () => $.clock.after(0, () => bg(draftForward($, chat.id))) })
+      }
+      const replyText = `关于 ${v.id}（${v.title}）：`
+      actions.push({
+        key: `reply-${v.key}`,
+        label: '回复',
+        run: async () => {
+          if (!fileKey) return $.prompt.fill({ text: replyText, mode: 'insert' })
+          // 记账文件的条目归维护它的对话管：复制这句话，去那边粘贴
+          const r = await $.ui.copy({ text: replyText, surface: e.surface })
+          $.ui.toast(r.isCopied ? replyHint(v) : '复制失败')
+        },
+      })
+      if (here && chat?.sourceUuid && isOpenDetail) {
+        actions.push({
+          key: `goto-${v.key}`,
+          label: '定位',
+          run: async () => {
+            const r = await $.ui.scroll({ to: { requestId: chat.sourceUuid as string }, block: 'center' })
+            if ('deny' in r) $.ui.toast(`无法定位：${String(r.deny)}`)
+          },
+        })
+      }
+      const idCols = cols(v.id) + 2
+      const arrow = isOpenDetail ? ' ▾' : ' ▸'
+      const titleLabel = `${clipCols(`${n}. ${v.title}`, width - idCols - 2)}${arrow}`
+      const isClipped = cols(`${n}. ${v.title}`) > width - idCols - 2
+      return (
+        <Box key={`it-${v.key}`} flexDirection="column" marginTop={1}>
+          <Box flexDirection="row" columnGap={1}>
+            <Box flexGrow={1} flexShrink={1}>
+              <Button key={`open-${v.key}`} label={titleLabel} plain onPress={() => toggleDetail(v.key)} />
+            </Box>
+            <Text dimColor>{v.id}</Text>
+          </Box>
+          <Box flexDirection="column" paddingLeft={2}>
+            {!isOpenDetail && (kValue ? bullet(`key-${v.key}`, kLabel, kValue.replace(/\s*\n+\s*/g, ' '), { truncate: true, accent: v.kind === 'decide' }) : v.background ? bullet(`key-${v.key}`, '背景', v.background.replace(/\s*\n+\s*/g, ' '), { truncate: true }) : null)}
+            {isOpenDetail && (
+              <Box key={`detail-${v.key}`} flexDirection="column">
+                {isClipped && <Text bold>{v.title}</Text>}
+                {v.kind === 'ask' && bullet(`who-${v.key}`, '找谁', v.who)}
+                {v.kind === 'later' && bullet(`when-${v.key}`, '什么时候', v.when)}
+                {v.background && !v.background.includes('\n') && bullet(`bg-${v.key}`, '背景', v.background)}
+                {v.background && v.background.includes('\n') && (
+                  <Box key={`bgm-${v.key}`} flexDirection="column">
+                    <Text bold dimColor>
+                      背景：
+                    </Text>
+                    <Markdown text={v.background} />
+                  </Box>
+                )}
+                {v.kind === 'ask' && bullet(`exp-${v.key}`, '要对方回', v.expect)}
+                {v.kind === 'decide' && bullet(`opt-${v.key}`, '可选', v.options)}
+                {v.kind === 'decide' && bullet(`sug-${v.key}`, '建议', v.suggestion, { accent: true })}
+                {v.kind === 'later' && bullet(`why-${v.key}`, '为什么要你点头', v.why)}
+                {v.links.map((l, i) => (
+                  <Box key={`lkl-${v.key}-${i}`} flexDirection="row" columnGap={0}>
+                    <Text bold dimColor>
+                      {l.label}：
+                    </Text>
+                    <Link href={l.url} label="打开 ↗" />
+                  </Box>
+                ))}
+                {chat && !here && chat.sessionLabel && bullet(`src-${v.key}`, '来自', `「${chat.sessionLabel}」`, { truncate: true })}
+                {v.kind === 'ask' && fwd && (
+                  <Box flexDirection="column" marginTop={1}>
+                    <Text dimColor>可直接转发：</Text>
+                    <Markdown text={shownFwd.map(l => `> ${l}`).join('\n>\n')} />
+                    {isLongFwd && (
+                      <Button key={`fwdmore-${v.key}`} label={isFwdOpen ? '收起 ▴' : '展开全文 ▾'} plain dimColor onPress={() => toggleFwd(v.key)} />
+                    )}
+                  </Box>
+                )}
+              </Box>
+            )}
+            <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1}>
+              {v.kind === 'ask' && fwd && (
+                <Button
+                  key={`copy-${v.key}`}
+                  label="复制转发文字"
+                  variant="primary"
+                  onPress={async () => {
+                    const r = await $.ui.copy({ text: fwd, surface: e.surface })
+                    $.ui.toast(r.isCopied ? `已复制 ${v.id} 的转发文字` : '复制失败')
+                  }}
+                />
+              )}
+              {v.kind === 'ask' && chat && !chat.manual && !fwd && (
+                <Button key={`draft-${v.key}`} label="起草转发文字" variant="primary" onPress={() => $.clock.after(0, () => bg(draftForward($, chat.id)))} />
+              )}
+              {actions.flatMap((a, i) => [
+                ...(i > 0 ? [sep(`sep-${a.key}`)] : []),
+                <Button key={a.key} label={a.label} plain dimColor={!a.strong} onPress={() => a.run()} />,
+              ])}
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+
+    // 已办完的一行：概况；点它在原位置展开详情
+    const doneRow = (v: View) => {
+      const mark = v.origin.type === 'file' ? v.origin.mark : undefined
+      const chat = v.origin.type === 'chat' ? v.origin.item : undefined
+      const fileKey = v.origin.type === 'file' ? v.origin.key : ''
+      const dk = `d-${v.key}`
+      const isOpenDetail = openIds.includes(dk)
+      const text = !v.closedText ? v.title : v.closedText.length < 10 ? `${v.title}：${v.closedText}` : v.closedText
+      const date = v.closedAt ? `${fmtTime(v.closedAt).slice(0, 5)}：` : ''
+      const tail = mark || chat ? 6 : 0
+      return (
+        <Box key={`done-row-${v.key}`} flexDirection="column">
+          <Box flexDirection="row" columnGap={1}>
+            <Box flexGrow={1} flexShrink={1}>
+              <Button key={`dopen-${v.key}`} label={clipCols(`${date}${text}`, width - 2 - tail)} plain dimColor onPress={() => toggleDetail(dk)} />
+            </Box>
+            {mark && <Button key={`undo-${v.key}`} label="撤销" plain dimColor onPress={() => markFileItem($, fileKey, v.id, 'undo')} />}
+            {chat && <Button key={`reopen-${v.key}`} label="恢复" plain dimColor onPress={() => setStatus($, chat.id, 'open')} />}
+          </Box>
+          {isOpenDetail && (
+            <Box key={`ddetail-${v.key}`} flexDirection="column" paddingLeft={2} marginBottom={1}>
+              <Text bold>
+                {v.title} <Text dimColor>{v.id}</Text>
+              </Text>
+              {v.closedText && <Text dimColor>{v.closedText}</Text>}
+              {v.background && <Markdown text={v.background} />}
+              {v.links.map((l, i) => (
+                <Box key={`dl-${v.key}-${i}`} flexDirection="row">
+                  <Text bold dimColor>
+                    {l.label}：
+                  </Text>
+                  <Link href={l.url} label="打开 ↗" />
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    const groupView = (key: string) => {
+      const vs = groups.get(key) ?? []
+      const open = vs.filter(v => v.isOpen)
+      const name = nameOf(key)
+      const enabled = isOn(key)
+      const f = fileList.find(x => x.key === key)
+      const isFileGroup = Boolean(cfgOf(all, key).mode === 'file' && f)
+      const asks = open.filter(v => v.kind === 'ask')
+      const decides = open.filter(v => v.kind === 'decide')
+      const laters = open.filter(v => v.kind === 'later')
+      const recent = vs.filter(v => !v.isOpen).sort((a, b) => b.closedAt - a.closedAt)
+      // 已办完只有一种列表：默认前几行，展开后是全部行（替换，不是追加）
+      const shownDone = withClosed ? recent : recent.slice(0, DONE_SHOWN)
+
+      let meta = null
+      let docLink = null
+      if (isFileGroup && f) {
+        const updated = f.updatedAt ? Date.parse(f.updatedAt) : NaN
+        const isStale = Number.isNaN(updated) || now - updated > DAY
+        if (f.doc) docLink = <Link key={`doc-${key}`} href={f.doc.url} label={`打开${/^[A-Za-z0-9]/.test(f.doc.label ?? '') ? ' ' : ''}${f.doc.label ?? '外部文档'} ↗`} />
+        meta =
+          f.state === 'missing' ? (
+            <>
+              {dot('yellow', '留意')}
+              <Text color="warning">还没有记账文件（{f.path}）</Text>
+            </>
+          ) : f.state === 'bad' ? (
+            <>
+              {dot('red', '紧急')}
+              <Text color="error">记账文件读不了：{f.error}</Text>
+            </>
+          ) : (
+            <>
+              {isStale && dot('yellow', '留意：超过 24 小时没更新')}
+              <Text dimColor={!isStale} color={isStale ? 'warning' : undefined}>
+                最后更新 {Number.isNaN(updated) ? '未知' : fmtTime(updated)}
+                {isStale ? '（超过 24 小时没更新）' : ''}
+              </Text>
+            </>
+          )
+      } else {
+        const m = cfgOf(all, key).mode
+        meta = (
+          <>
+            {!enabled && m === 'off' && vs.some(isManual) ? null : !enabled && dot('gray', '关闭')}
+            <Text dimColor>{m === 'extract' ? '自动抽取' : vs.some(isManual) ? '手动添加' : '来源已关闭'}</Text>
+          </>
+        )
+      }
+      const heading = (k: string, label: string, n: number) => (
+        <Text key={k} bold>
+          {label} <Text dimColor>· {n}</Text>
+        </Text>
+      )
+
+      return (
+        <Box key={`group-${key}`} flexDirection="column" marginBottom={2}>
+          <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1}>
+            <Text bold dimColor={!enabled && !vs.some(isManual)}>
+              {name}
+            </Text>
+            {meta}
+            <Box flexGrow={1} />
+            {docLink}
+          </Box>
+          {open.length === 0 && (
+            <Box flexDirection="row" alignItems="center" columnGap={1} marginTop={1}>
+              {dot('green', '通过')}
+              <Text dimColor>{name} 没有待你处理的事</Text>
+            </Box>
+          )}
+
+          {asks.length > 0 && (
+            <Box flexDirection="column" marginTop={2}>
+              {heading(`h1-${key}`, '一、需要你去问 / 回复的', asks.length)}
+              {asks.map((v, i) => itemView(v, i + 1))}
+            </Box>
+          )}
+
+          {decides.length + laters.length > 0 && (
+            <Box flexDirection="column" marginTop={2}>
+              {heading(`h2-${key}`, '二、需要你决定的', decides.length + laters.length)}
+              {decides.length > 0 && (
+                <Box flexDirection="column" marginTop={1}>
+                  <Text bold dimColor>
+                    A. 现在就能定
+                  </Text>
+                  {decides.map((v, i) => itemView(v, `A${i + 1}`))}
+                </Box>
+              )}
+              {laters.length > 0 && (
+                <Box flexDirection="column" marginTop={1}>
+                  <Text bold dimColor>
+                    B. 到时请你点头
+                  </Text>
+                  {laters.map((v, i) => itemView(v, `B${i + 1}`))}
+                </Box>
+              )}
+            </Box>
+          )}
+
+          {recent.length > 0 && (
+            <Box flexDirection="column" marginTop={2}>
+              <Box flexDirection="row" alignItems="center" columnGap={1}>
+                {dot('green', '已办完')}
+                {heading(`h3-${key}`, '三、最近已办完', recent.length)}
+              </Box>
+              <Box flexDirection="column" paddingLeft={2} marginTop={1}>
+                {shownDone.map(doneRow)}
+                {recent.length > DONE_SHOWN && (
+                  <Button
+                    key={`toggle-closed-${key}`}
+                    label={withClosed ? '收起 ▴' : `展开全部（${recent.length}）▾`}
+                    plain
+                    dimColor
+                    onPress={() => update($, showClosed, v => !v)}
+                  />
+                )}
+              </Box>
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    // ---- 来源小节 ----
+    const enabledCount = known.filter(p => isOn(p.key)).length
+    const sourcesBox = (
+      <Box flexDirection="column" marginBottom={1}>
+        <Text bold>来源</Text>
+        <Text dimColor>
+          哪些项目往面板里写待办，默认都关闭。记账文件：读一个 JSON 文件（谁写都行，格式见 README）。自动抽取：用 Haiku 读这个项目的对话，消耗少量额度。手动添加的条目不受这里影响。
+        </Text>
+        {known.map(p => {
+          const c = cfgOf(all, p.key)
+          return (
+            <Box key={`src-${p.key}`} flexDirection="column" marginTop={1}>
+              <Box flexDirection="row" alignItems="center" columnGap={1} flexWrap="wrap">
+                {dot(c.mode === 'off' ? 'gray' : 'green', c.mode === 'off' ? '关闭' : '开启')}
+                <Text bold>{p.name}</Text>
+                <Select
+                  key={`srcsel-${p.name}`}
+                  value={c.mode}
+                  options={[
+                    { value: 'off', label: '关闭' },
+                    { value: 'file', label: '记账文件' },
+                    { value: 'extract', label: '自动抽取（用 Haiku，消耗少量额度）' },
+                  ]}
+                  onSelect={value => {
+                    if (value === 'off' || value === 'file' || value === 'extract') bg(setSource($, p.key, value))
+                    if (value === 'extract') $.ui.toast(`已开启：会用 Haiku 读「${p.name}」的对话，消耗少量额度`)
+                    if (value === 'file') $.ui.toast(`记账文件：~/${defaultFile(p.key)}，可用 /katheryne-source ${p.name} file <路径> 改`)
+                  }}
+                />
+              </Box>
+              {c.mode === 'file' && (
+                <Text dimColor>
+                  {c.file}
+                </Text>
+              )}
+            </Box>
+          )
+        })}
+        <Box flexDirection="row" flexWrap="wrap" gap={1} marginTop={1}>
+          <Button
+            key="toggle-off"
+            label={withOff ? '隐藏已关闭来源' : `显示已关闭来源${hiddenCount ? `（${hiddenCount} 项）` : ''}`}
+            plain
+            dimColor
+            onPress={() => update($, showOff, v => !v)}
+          />
+        </Box>
+      </Box>
+    )
+
+    // ---- 手动加一条 ----
+    const addBox = (
+      <Box flexDirection="column" marginBottom={1}>
+        <Text bold>手动加一条</Text>
+        <Box flexDirection="row" columnGap={1} alignItems="center" flexWrap="wrap">
+          <Text dimColor>类型</Text>
+          <Select
+            key="add-kind"
+            value={kindToAdd}
+            options={[
+              { value: 'ask', label: '要问 / 回复' },
+              { value: 'decide', label: '要你定' },
+              { value: 'later', label: '到时点头' },
+            ]}
+            onSelect={value => update($, addKind, () => value)}
+          />
+        </Box>
+        <Input
+          key="add-title"
+          placeholder="一句话写清楚要做什么，回车添加"
+          submitLabel="添加"
+          autoFocus
+          onSubmit={async value => {
+            const title = value.trim()
+            if (!title) return
+            const kind = kindToAdd === 'decide' || kindToAdd === 'later' ? kindToAdd : 'ask'
+            await addManual($, kind, title)
+            await update($, showAdd, () => false)
+          }}
+        />
+        <Text dimColor>加到当前项目（{basename(projectKey(root))}）。也可以用 /katheryne add [问|定|等] 标题。</Text>
+      </Box>
+    )
+
+    // ---- 第一次打开：一个来源都没开、也没有手动条目 ----
+    const here = projectKey(root)
+    const guide = (
+      <Box flexDirection="column">
+        <Text bold>Katheryne 还没有东西可列。选一种开始：</Text>
+        <Box flexDirection="column" marginTop={1}>
+          <Text>· 从对话里自动整理（用 Haiku，消耗少量额度）</Text>
+          <Box paddingLeft={2}>
+            <Button key="guide-extract" label={`在「${basename(here)}」开启自动抽取`} plain onPress={() => bg(setSource($, here, 'extract'))} />
+          </Box>
+          <Text>· 读一个记账文件（JSON，谁写都行，格式见 README）</Text>
+          <Box paddingLeft={2}>
+            <Button
+              key="guide-file"
+              label="指定记账文件"
+              plain
+              onPress={() => $.prompt.fill({ text: `/katheryne-source ${basename(here)} file ~/${defaultFile(here)}`, mode: 'replace' })}
+            />
+          </Box>
+          <Text>· 自己手动加</Text>
+          <Box paddingLeft={2}>
+            <Button key="guide-add" label="手动加一条" plain onPress={() => update($, showAdd, () => true)} />
+          </Box>
+        </Box>
+      </Box>
+    )
+
+    const statusLine = isBusy ? '正在整理对话…' : msg || cross
+
+    return (
+      <Box flexDirection="column">
+        {/* 顶部：总计数 + 操作 */}
+        <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap={1}>
+          <Text key="top-counts" dimColor>
+            要问 <Text bold>{count(visibleOpen, 'ask')}</Text> · 要定 <Text bold>{count(visibleOpen, 'decide')}</Text> · 到时{' '}
+            <Text bold>{count(visibleOpen, 'later')}</Text>
+          </Text>
+          <Box key="top-spacer" flexGrow={1} />
+          <Button
+            key="toggle-sources"
+            label={`来源 · ${enabledCount} 开 ${withSources ? '▴' : '▾'}`}
+            plain
+            dimColor
+            onPress={async () => {
+              if (!withSources) bg(refreshProjects($))
+              await update($, showSources, v => !v)
+            }}
+          />
+          <Button key="toggle-add" label={isAdding ? '取消' : '＋'} plain dimColor onPress={() => update($, showAdd, v => !v)} />
+          <Button
+            key="scan"
+            label="刷新"
+            plain
+            dimColor
+            onPress={() => {
+              $.clock.after(0, () => {
+                bg(refreshProjects($, { light: true }))
+                bg(loadFiles($, { force: true }))
+                bg(extract($, { fresh: true }))
+                bg(crossScan($))
+              })
+            }}
+          />
+        </Box>
+        {statusLine ? (
+          <Text dimColor>
+            {statusLine}
+          </Text>
+        ) : null}
+        <Box marginTop={1} flexDirection="column">
+          {isAdding && addBox}
+          {withSources && sourcesBox}
+          {order.length === 0 && !isAdding && guide}
+          {order.map(k => groupView(k))}
+        </Box>
+      </Box>
+    )
+  })
+}

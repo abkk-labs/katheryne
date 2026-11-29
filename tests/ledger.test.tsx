@@ -1,0 +1,238 @@
+import { expect, test } from 'claude-code/testing'
+
+import { LEDGER_EVENTS, LEDGER_JSON, LEDGER_SOURCES, NOW, PANE, PROJECTS, setup } from './helpers'
+
+const LEDGER = {
+  updatedAt: new Date(NOW - 2 * 3600_000).toISOString(),
+  doc: { label: '待办文档', url: 'https://docs.example.com/todo' },
+  owner: '记账对话',
+  items: [
+    {
+      id: 'Q-3',
+      kind: 'ask',
+      title: '找设计：确认首页配色',
+      who: '设计',
+      background: '首页改版有两套配色，要设计定一套',
+      expect: '选哪一套，回一句就行',
+      forward: '你好：\n首页改版做了两套配色。\n麻烦看一下选哪一套，回一句就行。',
+      links: [{ label: '配色稿', url: 'https://docs.example.com/colors' }],
+      status: 'open',
+    },
+    { id: 'D-1', kind: 'decide', title: '下周发版要不要延期', options: '延期 / 照常', suggestion: '照常，问题不大', status: 'open' },
+    { id: 'L-4', kind: 'later', title: '删除旧测试环境', when: '12-03 之后', why: '不可逆', status: 'open' },
+    { id: 'Q-9', kind: 'ask', title: '已经办完的一项', status: 'done', doneAt: new Date(NOW - 3600_000).toISOString(), doneNote: '已回复' },
+  ],
+}
+const STORE = { sources: LEDGER_SOURCES }
+
+const texts = async (ui: { findAll: (q: { type: string }) => Promise<{ text?: string }[]> }) =>
+  (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
+const buttons = async (ui: { findAll: (q: { type: string }) => Promise<{ props?: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Button' })).map(b => String(b.props?.label ?? ''))
+const mds = async (ui: { findAll: (q: { type: string }) => Promise<{ props?: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Markdown' })).map(m => String(m.props?.text ?? '')).join('\n')
+
+async function open(
+  $: Parameters<Parameters<typeof test>[1]>[0],
+  clock: { settle: () => Promise<void> },
+  cols = 60,
+) {
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  return $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: cols }, surface: 'desktop' })
+}
+
+test('默认排版：三大段、编号、收起成 3 行；外部文档链接；没有边框', async ($, on) => {
+  const { clock, fake } = setup(on, {
+    store: {
+      ...STORE,
+      items: [
+        { id: 'C-7', kind: 'ask', title: '另一个项目的事', status: 'open', project: 'other', projectKey: '/home/user/work/other', sessionId: 'x', sessionLabel: 'x', createdAt: NOW - 1000 },
+      ],
+    },
+  })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+
+  const t = await texts(ui)
+  const b = await buttons(ui)
+  expect(t).toContain('acme')
+  expect(t.some(x => /^最后更新 /.test(x))).toBe(true)
+  expect(await ui.find({ type: 'Link', label: '打开待办文档 ↗' })).toBeDefined()
+  expect(t.some(x => /^一、需要你去问 \/ 回复的 · 1$/.test(x))).toBe(true)
+  expect(t.some(x => /^二、需要你决定的 · 2$/.test(x))).toBe(true)
+  expect(t).toContain('A. 现在就能定')
+  expect(t).toContain('B. 到时请你点头')
+  expect(t.some(x => /^三、最近已办完 · 1$/.test(x))).toBe(true)
+  // 收起：标题（可点）+ 一个关键字段 + 按钮行
+  expect(b).toContain('1. 找设计：确认首页配色 ▸')
+  expect(b).toContain('A1. 下周发版要不要延期 ▸')
+  expect(b).toContain('B1. 删除旧测试环境 ▸')
+  expect(t).toContain('Q-3')
+  expect(t).toContain('要对方回：选哪一套，回一句就行')
+  expect(t).toContain('建议：照常，问题不大')
+  expect(t).toContain('什么时候：12-03 之后')
+  expect(t.some(x => /^找谁：/.test(x))).toBe(false)
+  expect(t.some(x => /^背景：/.test(x))).toBe(false)
+  expect(t).not.toContain('可直接转发：')
+  expect(await ui.find({ key: 'copy-f-acme-Q-3' })).toBeDefined()
+  // 另一个项目的来源默认关闭：不显示
+  expect(t.some(x => /另一个项目的事/.test(x))).toBe(false)
+  // 文件里已办完的进「三、最近已办完」
+  expect(b.some(x => /^\d\d-\d\d：已经办完的一项：已回复$/.test(x))).toBe(true)
+  const boxes = await ui.findAll({ type: 'Box' })
+  expect(boxes.some(x => (x.props as { borderStyle?: string }).borderStyle)).toBe(false)
+  await ui.unmount()
+})
+
+test('点标题展开详情：找谁、背景、链接、可直接转发；再点收起', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  await ui.press({ key: 'open-f-acme-Q-3' })
+  let t = await texts(ui)
+  expect(t).toContain('找谁：设计')
+  expect(t).toContain('背景：首页改版有两套配色，要设计定一套')
+  expect(t).toContain('要对方回：选哪一套，回一句就行')
+  expect(t).toContain('配色稿：')
+  expect(t).toContain('可直接转发：')
+  // 长转发文字默认只显示前两行
+  expect(await mds(ui)).not.toContain('回一句就行。')
+  await ui.press({ key: 'fwdmore-f-acme-Q-3' })
+  expect(await mds(ui)).toContain('> 麻烦看一下选哪一套，回一句就行。')
+  await ui.press({ key: 'open-f-acme-Q-3' })
+  t = await texts(ui)
+  expect(t).not.toContain('找谁：设计')
+  await ui.unmount()
+})
+
+test('已办完只有一种列表：默认 5 行，展开全部是替换；点一行在原位置展开详情', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  const done = Array.from({ length: 8 }, (_, i) => ({
+    id: `X-${i + 1}`,
+    kind: 'ask',
+    title: `办完的第 ${i + 1} 件`,
+    background: `第 ${i + 1} 件的背景`,
+    status: 'done',
+    doneAt: new Date(NOW - (i + 1) * 3600_000).toISOString(),
+    doneNote: `第 ${i + 1} 件已经处理好了，结果正常`,
+  }))
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, items: [...LEDGER.items.slice(0, 3), ...done] }), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  const rows = async () => (await buttons(ui)).filter(x => /^\d\d-\d\d：第 \d 件已经处理好了/.test(x))
+  expect((await rows()).length).toBe(5)
+  await ui.press({ key: 'toggle-closed-/home/user/work/acme' })
+  expect((await rows()).length).toBe(8)
+  expect(await ui.find({ key: 'toggle-closed-/home/user/work/acme' })).toBeDefined()
+  await ui.press({ key: 'dopen-f-acme-X-2' })
+  expect(await mds(ui)).toContain('第 2 件的背景')
+  await ui.press({ key: 'dopen-f-acme-X-2' })
+  expect(await mds(ui)).not.toContain('第 2 件的背景')
+  await ui.press({ key: 'toggle-closed-/home/user/work/acme' })
+  expect((await rows()).length).toBe(5)
+  await ui.unmount()
+})
+
+test('记账文件正写到一半：30 秒内沿用上次内容不报错，一直坏才报红', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  fake.files[LEDGER_JSON] = { text: '{"items": [ {"id": "Q-3", "ti', mtimeMs: NOW + 1 }
+  await clock.advance(15_000)
+  let t = await texts(ui)
+  expect(t.some(x => /读不了/.test(x))).toBe(false)
+  expect(t).toContain('Q-3')
+  await clock.advance(30_000)
+  t = await texts(ui)
+  expect(t.some(x => /记账文件读不了/.test(x))).toBe(true)
+  expect(t).toContain('Q-3')
+  await ui.unmount()
+})
+
+test('事件文件写不进去：提示重试，本地不隐藏', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  fake.failWrite = /-events\.jsonl$/
+  const ui = await open($, clock)
+  await ui.press({ key: 'done-f-acme-Q-3' })
+  expect(fake.toasts.some(x => /没写进记账文件/.test(x))).toBe(true)
+  expect(await ui.find({ key: 'done-f-acme-Q-3' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('点完成：写事件文件、本地先隐藏；撤销也写事件；数据文件不动', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  await ui.press({ key: 'done-f-acme-Q-3' })
+  const w = fake.writes.filter(x => x.path === LEDGER_EVENTS)
+  expect(w.length).toBe(1)
+  const ev = JSON.parse((w[0]?.text ?? '').trim())
+  expect([ev.id, ev.action, typeof ev.at]).toEqual(['Q-3', 'done', 'string'])
+  expect(await ui.find({ key: 'done-f-acme-Q-3' })).toBeUndefined()
+  expect(fake.writes.some(x => x.path === LEDGER_JSON)).toBe(false)
+  await ui.press({ key: 'dismiss-f-acme-D-1' })
+  await ui.press({ key: 'undo-f-acme-D-1' })
+  const lines = (fake.files[LEDGER_EVENTS]?.text ?? '').trim().split('\n').map(l => JSON.parse(l))
+  expect(lines.map(l => `${l.id}:${l.action}`)).toEqual(['Q-3:done', 'D-1:dismiss', 'D-1:undo'])
+  expect(await ui.find({ key: 'done-f-acme-D-1' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('数据超过 24 小时没更新：黄点、黄字', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, updatedAt: new Date(NOW - 30 * 3600_000).toISOString() }), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  const stale = await ui.find({ type: 'Text', text: /超过 24 小时没更新/ })
+  expect(stale?.props?.color).toBe('warning')
+  const dots = (await ui.findAll({ type: 'Text', text: /^●$/ })).map(d => d.props?.color)
+  expect(dots).toContain('warning')
+  await ui.unmount()
+})
+
+test('记账文件还没有：提示；全部办完：空状态一句话', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  let ui = await open($, clock)
+  expect(await ui.find({ type: 'Text', text: /还没有记账文件/ })).toBeDefined()
+  await ui.unmount()
+  fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, items: [LEDGER.items[3]] }), mtimeMs: NOW }
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'scan' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /acme 没有待你处理的事/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('记账文件条目的「回复」：复制这句话；提示用文件里写的维护者', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  await ui.press({ key: 'reply-f-acme-Q-3' })
+  expect(fake.copies).toEqual(['关于 Q-3（找设计：确认首页配色）：'])
+  expect(fake.toasts.some(x => /去记账对话里粘贴/.test(x))).toBe(true)
+  await ui.unmount()
+})
+
+test('没写 doc 的文件：不显示文档链接', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  const { doc: _d, ...noDoc } = LEDGER
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(noDoc), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  expect((await ui.findAll({ type: 'Link' })).some(l => /打开.*文档/.test(String(l.props?.label)))).toBe(false)
+  await ui.unmount()
+})
+
+test('没有项目开自动抽取：平时不列会话目录，打开「来源」才列', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock)
+  await clock.advance(11 * 60_000)
+  expect(fake.lists.filter(x => x.startsWith(PROJECTS)).length).toBe(0)
+  await ui.press({ key: 'scan' })
+  await clock.settle()
+  expect(fake.lists.filter(x => x.startsWith(PROJECTS)).length).toBe(0)
+  await ui.press({ key: 'toggle-sources' })
+  await clock.settle()
+  expect(fake.lists.filter(x => x.startsWith(PROJECTS)).length).toBeGreaterThan(0)
+  await ui.unmount()
+})

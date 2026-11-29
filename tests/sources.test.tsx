@@ -1,0 +1,199 @@
+import { expect, test } from 'claude-code/testing'
+
+import { HOME, LEDGER_PROJECT, LEDGER_SOURCES, NOW, PANE, PROJECTS, setup } from './helpers'
+
+const line = (o: unknown) => JSON.stringify(o)
+const BOT_CWD = '/home/user/work/game-bot'
+const BOT_DIR = '-home-user-work-game-bot'
+const LEDGER_DIR = '-home-user-work-acme'
+const chatFile =
+  [
+    line({ type: 'custom-title', customTitle: '对战机器人训练' }),
+    line({ type: 'user', uuid: 'a1', cwd: BOT_CWD, message: { role: 'user', content: '帮我看看对局数据的事' } }),
+    line({
+      type: 'assistant',
+      uuid: 'a2',
+      cwd: BOT_CWD,
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'text',
+            text: '训练还缺几场不同来源的对局录像，需要你找有录像的朋友要几场，最好包含不同段位和不同地图，这样特征更全面。另外每场最好附上对局时间和你自己的判断，方便之后做标注。录像文件名请带上日期和地图名，统一放进共享文件夹里，我这边会定期去取。',
+          },
+        ],
+      },
+    }),
+    line({ type: 'user', uuid: 'a3', isSidechain: true, cwd: BOT_CWD, message: { role: 'user', content: '子任务里的话，不该被读到' } }),
+  ].join('\n') + '\n'
+
+function world(fake: ReturnType<typeof setup>['fake']) {
+  fake.dirs[PROJECTS] = [
+    { name: LEDGER_DIR, kind: 'dir', size: 0, mtimeMs: 0 },
+    { name: BOT_DIR, kind: 'dir', size: 0, mtimeMs: 0 },
+  ]
+  fake.dirs[`${PROJECTS}/${LEDGER_DIR}`] = [{ name: 'l1.jsonl', kind: 'file', size: 9999, mtimeMs: NOW - 1000 }]
+  fake.files[`${PROJECTS}/${LEDGER_DIR}/l1.jsonl`] = { text: line({ type: 'user', cwd: LEDGER_PROJECT }) + '\n', mtimeMs: NOW - 1000 }
+  fake.dirs[`${PROJECTS}/${BOT_DIR}`] = [{ name: 'bot.jsonl', kind: 'file', size: chatFile.length * 3, mtimeMs: NOW - 1000 }]
+  fake.files[`${PROJECTS}/${BOT_DIR}/bot.jsonl`] = { text: chatFile, mtimeMs: NOW - 1000 }
+}
+
+const REPLY = { items: [{ kind: 'ask', title: '找朋友要几场对局录像', who: '朋友', forward: '能发我几场录像吗？', msg: 'm2' }], resolved: [] }
+const texts = async (ui: { findAll: (q: { type: string }) => Promise<{ text?: string }[]> }) =>
+  (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
+
+test('默认全部关闭：新项目不抽取；在「来源」里选自动抽取后才抽，并提示会花额度', async ($, on) => {
+  const { clock, fake } = setup(on, { store: { sources: LEDGER_SOURCES }, reply: REPLY })
+  world(fake)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'scan' })
+  await clock.settle()
+  expect(fake.prompts.length).toBe(0)
+
+  await ui.press({ key: 'toggle-sources' })
+  expect((await ui.find({ key: 'srcsel-acme' }))?.props?.value).toBe('file')
+  expect((await ui.find({ key: 'srcsel-game-bot' }))?.props?.value).toBe('off')
+
+  await ui.select({ key: 'srcsel-game-bot', value: 'extract' })
+  await clock.settle()
+  expect(fake.toasts.some(x => /Haiku.*额度/.test(x))).toBe(true)
+  await ui.press({ key: 'scan' })
+  await clock.settle()
+  expect(fake.prompts.length).toBe(1)
+  expect(fake.prompts[0]).toContain('会话「对战机器人训练」')
+  expect(fake.prompts[0]).not.toContain('子任务里的话')
+  expect(fake.reads.filter(p => p.includes(LEDGER_DIR) && p.endsWith('.jsonl')).length).toBeLessThanOrEqual(1)
+  const b = (await ui.findAll({ type: 'Button' })).map(x => String(x.props?.label ?? ''))
+  expect(b.some(x => /找朋友要几场对局录像/.test(x))).toBe(true)
+  await ui.unmount()
+})
+
+test('关掉的来源：条目保留但默认隐藏，可切换「显示已关闭来源」', async ($, on) => {
+  const { clock, fake } = setup(on, {
+    store: {
+      sources: { [BOT_CWD]: { mode: 'extract' } },
+      items: [{ id: 'C-1', kind: 'ask', title: '找朋友要录像', status: 'open', project: 'game-bot', projectKey: BOT_CWD, sessionId: 'cs', sessionLabel: 'x', createdAt: NOW }],
+    },
+  })
+  world(fake)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const has = async () => (await ui.findAll({ type: 'Button' })).some(x => /找朋友要录像/.test(String(x.props?.label ?? '')))
+  expect(await has()).toBe(true)
+  await ui.press({ key: 'toggle-sources' })
+  await ui.select({ key: 'srcsel-game-bot', value: 'off' })
+  await clock.settle()
+  expect(await has()).toBe(false)
+  await ui.press({ key: 'toggle-off' })
+  expect(await has()).toBe(true)
+  await ui.unmount()
+})
+
+test('/katheryne-source 命令：列出与设置', async ($, on) => {
+  const { clock, fake } = setup(on, { store: { sources: LEDGER_SOURCES } })
+  world(fake)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const list = (await $.command.run({ command: 'katheryne-source', args: '' } as never)) as { text?: string }
+  expect(list.text).toContain('acme：记账文件')
+  expect(list.text).toContain('game-bot：关闭')
+  const set = (await $.command.run({ command: 'katheryne-source', args: 'game-bot extract' } as never)) as { text?: string }
+  expect(set.text).toContain('自动抽取')
+})
+
+test('当前会话在记账文件项目下：对话结束不抽取', async ($, on) => {
+  const { clock, fake } = setup(on, {
+    store: { sources: LEDGER_SOURCES },
+    root: `${LEDGER_PROJECT}/.claude/worktrees/x`,
+    messages: [
+      { role: 'user', text: '帮我问下运维备份的事', toolUses: [], uuid: 'u1' },
+      { role: 'assistant', text: '需要你去找运维要一个存储桶，转发文字如下……', toolUses: [], uuid: 'u2' },
+    ],
+  })
+  await $.session.start({ cwd: LEDGER_PROJECT, surface: 'desktop', isInteractive: true })
+  await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'completed' } as never)
+  await clock.settle()
+  expect(fake.prompts.length).toBe(0)
+})
+
+test('新装：一个来源都没开时显示引导，三种开始方式', async ($, on) => {
+  const { clock } = setup(on, { store: {} })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await texts(ui)).some(x => /还没有东西可列/.test(x))).toBe(true)
+  expect(await ui.find({ key: 'guide-extract' })).toBeDefined()
+  expect(await ui.find({ key: 'guide-file' })).toBeDefined()
+  await ui.press({ key: 'guide-add' })
+  expect(await ui.find({ key: 'add-title' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('手动添加：面板「＋」和 /katheryne add 都能加，进当前项目一组，不用开来源', async ($, on) => {
+  const { clock } = setup(on, { store: {}, root: '/home/user/work/notes' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'toggle-add' })
+  await ui.select({ key: 'add-kind', value: 'decide' })
+  await ui.input({ key: 'add-title', text: '下周的分享要不要改成线上' })
+  const r = (await $.command.run({ command: 'katheryne', args: 'add 问 找小王要上周的会议纪要' } as never)) as { text?: string }
+  expect(r.text).toContain('已添加 C-1')
+  const b = (await ui.findAll({ type: 'Button' })).map(x => String(x.props?.label ?? ''))
+  expect(b).toContain('A1. 下周的分享要不要改成线上 ▸')
+  expect(b).toContain('1. 找小王要上周的会议纪要 ▸')
+  const t = await texts(ui)
+  expect(t).toContain('notes')
+  expect(t.some(x => /还没有东西可列/.test(x))).toBe(false)
+  // 手动条目也能完成
+  await ui.press({ key: 'done-c-C-1' })
+  expect((await ui.findAll({ type: 'Button' })).some(x => String(x.props?.label) === '1. 找小王要上周的会议纪要 ▸')).toBe(false)
+  await ui.unmount()
+})
+
+test('改名：第一次启动从旧 ai-inbox 的 store 拷数据，旧文件不动', async ($, on) => {
+  const STORE_DIR = `${HOME}/.claude/plugins/store`
+  const saved: Record<string, unknown> = {}
+  const { clock, fake } = setup(on, { ownStore: saved })
+  const old = {
+    migrated: 3,
+    sources: { '/x/proj': { mode: 'extract' } },
+    trash: [{ id: 'D-5' }],
+    fileMarks: { 'k:Q-1': { action: 'done', at: 1 } },
+    offsets: { a: 10 },
+    alive: { s: 1 },
+    scanLock: { owner: 's', until: 1 },
+  }
+  const oldText = JSON.stringify(old)
+  fake.dirs[STORE_DIR] = [{ name: 'ai-inbox_local-mods-35b7223d3b1b.json', kind: 'file', size: oldText.length, mtimeMs: NOW - 1 }]
+  fake.files[`${STORE_DIR}/ai-inbox_local-mods-35b7223d3b1b.json`] = { text: oldText, mtimeMs: NOW - 1 }
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  expect(saved.trash).toEqual([{ id: 'D-5' }])
+  expect(saved.sources).toEqual({ '/x/proj': { mode: 'extract' } })
+  expect(saved.fileMarks).toEqual({ 'k:Q-1': { action: 'done', at: 1 } })
+  expect(saved.offsets).toEqual({ a: 10 })
+  expect(saved.migrated).toBe(3)
+  expect(saved.scanLock).toBeUndefined()
+  expect(saved.importedFrom).toMatchObject({ file: 'ai-inbox_local-mods-35b7223d3b1b.json', keys: 5 })
+  expect(fake.writes.some(w => w.path.startsWith(STORE_DIR))).toBe(false)
+  expect(fake.files[`${STORE_DIR}/ai-inbox_local-mods-35b7223d3b1b.json`]?.text).toBe(oldText)
+})
+
+test('改名：旧版没存来源（靠预设显示记账文件）时，按旧约定自动补上来源', async ($, on) => {
+  const STORE_DIR = `${HOME}/.claude/plugins/store`
+  const saved: Record<string, unknown> = {}
+  const { clock, fake } = setup(on, { ownStore: saved })
+  const old = { migrated: 3, trash: [], 'dircwd:-home-user-work-acme': LEDGER_PROJECT, 'dircwd:-home-user-work-acme--claude-worktrees-x': `${LEDGER_PROJECT}/.claude/worktrees/x` }
+  const oldText = JSON.stringify(old)
+  fake.dirs[STORE_DIR] = [{ name: 'ai-inbox_local-mods-abc123.json', kind: 'file', size: oldText.length, mtimeMs: NOW - 1 }]
+  fake.files[`${STORE_DIR}/ai-inbox_local-mods-abc123.json`] = { text: oldText, mtimeMs: NOW - 1 }
+  fake.dirs[`${HOME}/.claude/kk-todo`] = [{ name: 'acme.json', kind: 'file', size: 10, mtimeMs: NOW - 1 }]
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  expect(saved.sources).toEqual({ [LEDGER_PROJECT]: { mode: 'file', file: '.claude/kk-todo/acme.json' } })
+  expect((saved.importedFrom as { legacySources: unknown }).legacySources).toEqual(saved.sources)
+})
