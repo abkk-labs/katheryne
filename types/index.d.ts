@@ -65,6 +65,7 @@ export type FileData = {
   ownerSession?: string // 维护它的会话（SendMessage 认的写法：会话 id 或名字）：「回复」直接发过去
   items: FileItem[]
   mtimeMs: number
+  parser?: number // 解析它的解析器版本（PARSER_VERSION），不同就重新解析
 }
 
 // 面板上对记账文件事项点了「完成 / 忽略」、还没同步回文件的本地标记

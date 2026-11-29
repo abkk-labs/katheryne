@@ -19,7 +19,10 @@ const MIN_GROWTH = 1500 // 新增不到这么多字节就先不看
 
 
 const items = atom({ plugin: 'katheryne', key: 'items' } as const, [], { shape: 'items-3' })
-const files = atom({ plugin: 'katheryne', key: 'files' } as const, [], { shape: 'files-3' })
+// 记账文件的解析结果缓存在会话状态里，重载插件后还在。解析规则一变（加字段等）就把 PARSER_VERSION 加一：
+// 旧缓存会被当成没有，文件重新解析，不能只看 mtime
+export const PARSER_VERSION = 2
+const files = atom({ plugin: 'katheryne', key: 'files' } as const, [], { shape: `files-p${PARSER_VERSION}` })
 const fileMarks = atom({ plugin: 'katheryne', key: 'fileMarks' } as const, {} as Record<string, FileMark>)
 const sources = atom({ plugin: 'katheryne', key: 'sources' } as const, {} as Record<string, SourceCfg>)
 const projects = atom({ plugin: 'katheryne', key: 'projects' } as const, [] as ProjectInfo[])
@@ -226,6 +229,11 @@ function docOf(o: Record<string, unknown>): FileLink | undefined {
   return undefined
 }
 
+// 上次的解析结果能不能直接用：同一个文件、没改过、而且是这一版解析器解析的
+export function canReuse(old: FileData | undefined, path: string, mtimeMs: number): old is FileData {
+  return Boolean(old && old.state === 'ok' && old.path === path && old.mtimeMs === mtimeMs && old.parser === PARSER_VERSION)
+}
+
 async function loadFiles($: EngineInterface, opts: { force?: boolean } = {}) {
   const h = await home($)
   const all = await loadSources($)
@@ -251,7 +259,7 @@ async function loadFiles($: EngineInterface, opts: { force?: boolean } = {}) {
       if (old?.state !== 'missing' || old.path !== path) changed = true
       continue
     }
-    if (old && old.state === 'ok' && old.path === path && old.mtimeMs === mtimeMs && !opts.force) {
+    if (!opts.force && canReuse(old, path, mtimeMs)) {
       next.push(old)
       continue
     }
@@ -264,6 +272,7 @@ async function loadFiles($: EngineInterface, opts: { force?: boolean } = {}) {
         project: name,
         path,
         state: 'ok',
+        parser: PARSER_VERSION,
         updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : undefined,
         doc: docOf(o),
         owner: typeof o.owner === 'string' && o.owner.trim() ? o.owner.trim().slice(0, 40) : undefined,
@@ -1004,6 +1013,11 @@ export const register: Register = on => {
     await update($, fileMarks, () => marks)
     const all = await loadSources($)
     await update($, sources, () => all)
+    // 会话状态在重载插件后还在：只表示「正在进行」的临时状态一律清掉，免得卡在「正在整理…」或开着上一版的回复框
+    await update($, busy, () => false)
+    await update($, note, () => '')
+    await update($, crossNote, () => '')
+    await update($, replyFor, () => '')
     void $.ui.open({ id: PANE, title: 'Katheryne' })
 
     bg(
