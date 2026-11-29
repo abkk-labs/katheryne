@@ -42,7 +42,15 @@ async function open(
   return $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: cols }, surface: 'desktop' })
 }
 
-test('默认排版：三大段、编号、收起成 3 行；外部文档链接；没有边框', async ($, on) => {
+// 一行「标签：正文」画成两段 Text，这里拼回来比较
+const fields = async (ui: { findAll: (q: { type: string }) => Promise<{ text?: string }[]> }) => {
+  const t = await texts(ui)
+  const out: string[] = []
+  for (let i = 0; i < t.length; i++) if (/：$/.test(t[i] ?? '') && i + 1 < t.length) out.push(`${t[i]}${t[i + 1]}`)
+  return out
+}
+
+test('默认排版：接近待办文档，标题、找谁、背景、要对方回 / 建议 / 什么时候；操作是安静的文字，没有主按钮', async ($, on) => {
   const { clock, fake } = setup(on, {
     store: {
       ...STORE,
@@ -55,6 +63,7 @@ test('默认排版：三大段、编号、收起成 3 行；外部文档链接�
   const ui = await open($, clock)
 
   const t = await texts(ui)
+  const f = await fields(ui)
   const b = await buttons(ui)
   expect(t).toContain('acme')
   expect(t.some(x => /^最后更新 /.test(x))).toBe(true)
@@ -64,36 +73,55 @@ test('默认排版：三大段、编号、收起成 3 行；外部文档链接�
   expect(t).toContain('A. 现在就能定')
   expect(t).toContain('B. 到时请你点头')
   expect(t.some(x => /^三、最近已办完 · 1$/.test(x))).toBe(true)
-  // 收起：标题（可点）+ 一个关键字段 + 按钮行
   expect(b).toContain('1. 找设计：确认首页配色 ▸')
   expect(b).toContain('A1. 下周发版要不要延期 ▸')
   expect(b).toContain('B1. 删除旧测试环境 ▸')
   expect(t).toContain('Q-3')
-  expect(t).toContain('要对方回：选哪一套，回一句就行')
-  expect(t).toContain('建议：照常，问题不大')
-  expect(t).toContain('什么时候：12-03 之后')
-  expect(t.some(x => /^找谁：/.test(x))).toBe(false)
-  expect(t.some(x => /^背景：/.test(x))).toBe(false)
+  expect(f).toContain('找谁：设计')
+  expect(f).toContain('背景：首页改版有两套配色，要设计定一套')
+  expect(f).toContain('要对方回：选哪一套，回一句就行')
+  expect(f).toContain('可选：延期 / 照常')
+  expect(f).toContain('建议：照常，问题不大')
+  expect(f).toContain('什么时候：12-03 之后')
+  expect(f).toContain('为什么要你点头：不可逆')
+  // 标签是次要色、正文是主色
+  const label = await ui.find({ type: 'Text', text: '找谁：' })
+  expect(label?.props?.dimColor).toBe(true)
+  // 链接和转发原文在展开里
   expect(t).not.toContain('可直接转发：')
-  expect(await ui.find({ key: 'copy-f-acme-Q-3' })).toBeDefined()
+  expect(t).not.toContain('配色稿：')
+  // 操作：安静的次要色文字，没有主按钮
+  expect(b.slice(b.indexOf('1. 找设计：确认首页配色 ▸') + 1, b.indexOf('1. 找设计：确认首页配色 ▸') + 5)).toEqual(['复制转发', '完成', '忽略', '回复'])
+  const all = await ui.findAll({ type: 'Button' })
+  expect(all.some(x => x.props?.variant === 'primary')).toBe(false)
+  expect(all.filter(x => ['复制转发', '完成', '忽略', '回复'].includes(String(x.props?.label))).every(x => x.props?.dimColor === true)).toBe(true)
   // 另一个项目的来源默认关闭：不显示
   expect(t.some(x => /另一个项目的事/.test(x))).toBe(false)
-  // 文件里已办完的进「三、最近已办完」
-  expect(b.some(x => /^\d\d-\d\d：已经办完的一项：已回复$/.test(x))).toBe(true)
+  expect(t.some(x => /^\d\d-\d\d：已经办完的一项：已回复$/.test(x))).toBe(true)
   const boxes = await ui.findAll({ type: 'Box' })
   expect(boxes.some(x => (x.props as { borderStyle?: string }).borderStyle)).toBe(false)
   await ui.unmount()
 })
 
-test('点标题展开详情：找谁、背景、链接、可直接转发；再点收起', async ($, on) => {
+test('长背景收起时截到约两行，带「展开 ▸」；展开后全文', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  const LONG = '这是一段很长的背景说明，'.repeat(10) + '结尾在这里'
+  const data = { ...LEDGER, items: LEDGER.items.map(i => (i.id === 'Q-3' ? { ...i, background: LONG } : i)) }
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(data), mtimeMs: NOW - 1000 }
+  const ui = await open($, clock, 44)
+  expect((await texts(ui)).some(x => x.includes('结尾在这里'))).toBe(false)
+  await ui.press({ key: 'bgmore-f-acme-Q-3' })
+  expect(await mds(ui)).toContain('结尾在这里')
+  await ui.unmount()
+})
+
+test('点标题展开详情：链接、可直接转发；再点收起', async ($, on) => {
   const { clock, fake } = setup(on, { store: STORE })
   fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
   const ui = await open($, clock)
   await ui.press({ key: 'open-f-acme-Q-3' })
   let t = await texts(ui)
-  expect(t).toContain('找谁：设计')
-  expect(t).toContain('背景：首页改版有两套配色，要设计定一套')
-  expect(t).toContain('要对方回：选哪一套，回一句就行')
+  expect(await fields(ui)).toContain('找谁：设计')
   expect(t).toContain('配色稿：')
   expect(t).toContain('可直接转发：')
   // 长转发文字默认只显示前两行
@@ -102,34 +130,37 @@ test('点标题展开详情：找谁、背景、链接、可直接转发；再�
   expect(await mds(ui)).toContain('> 麻烦看一下选哪一套，回一句就行。')
   await ui.press({ key: 'open-f-acme-Q-3' })
   t = await texts(ui)
-  expect(t).not.toContain('找谁：设计')
+  expect(t).not.toContain('可直接转发：')
   await ui.unmount()
 })
 
-test('已办完只有一种列表：默认 5 行，展开全部是替换；点一行在原位置展开详情', async ($, on) => {
+test('已办完：默认 5 行概况；展开全部 = 全部变成详情（替换概况）；收起回到 5 行', async ($, on) => {
   const { clock, fake } = setup(on, { store: STORE })
   const done = Array.from({ length: 8 }, (_, i) => ({
     id: `X-${i + 1}`,
     kind: 'ask',
     title: `办完的第 ${i + 1} 件`,
     background: `第 ${i + 1} 件的背景`,
+    links: [{ label: '记录', url: `https://docs.example.com/x${i + 1}` }],
     status: 'done',
     doneAt: new Date(NOW - (i + 1) * 3600_000).toISOString(),
     doneNote: `第 ${i + 1} 件已经处理好了，结果正常`,
   }))
   fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, items: [...LEDGER.items.slice(0, 3), ...done] }), mtimeMs: NOW - 1000 }
   const ui = await open($, clock)
-  const rows = async () => (await buttons(ui)).filter(x => /^\d\d-\d\d：第 \d 件已经处理好了/.test(x))
+  const rows = async () => (await texts(ui)).filter(x => /^\d\d-\d\d：第 \d 件已经处理好了/.test(x))
+  const details = async () => (await texts(ui)).filter(x => /^\d\d-\d\d　办完的第 \d 件$/.test(x))
   expect((await rows()).length).toBe(5)
+  expect((await details()).length).toBe(0)
   await ui.press({ key: 'toggle-closed-/home/user/work/acme' })
-  expect((await rows()).length).toBe(8)
-  expect(await ui.find({ key: 'toggle-closed-/home/user/work/acme' })).toBeDefined()
-  await ui.press({ key: 'dopen-f-acme-X-2' })
+  expect((await rows()).length).toBe(0)
+  expect((await details()).length).toBe(8)
+  expect(await fields(ui)).toContain('办完：第 2 件已经处理好了，结果正常')
   expect(await mds(ui)).toContain('第 2 件的背景')
-  await ui.press({ key: 'dopen-f-acme-X-2' })
-  expect(await mds(ui)).not.toContain('第 2 件的背景')
+  expect((await ui.findAll({ type: 'Link' })).filter(l => String(l.props?.href).startsWith('https://docs.example.com/x')).length).toBe(8)
   await ui.press({ key: 'toggle-closed-/home/user/work/acme' })
   expect((await rows()).length).toBe(5)
+  expect((await details()).length).toBe(0)
   await ui.unmount()
 })
 

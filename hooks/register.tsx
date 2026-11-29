@@ -1200,25 +1200,39 @@ export const register: Register = on => {
     const toggleDetail = (key: string) => update($, expanded, ids => flip(ids, key))
     const toggleFwd = (key: string) => update($, fwdOpen, ids => flip(ids, key))
 
-    // ---- 默认排版：照待办文档的样子，不用边框，靠粗体、灰字、缩进和空行分层 ----
+    // ---- 默认排版：照待办文档的样子，不用边框；标签次要色、正文主色；条内小间距、条间大间距 ----
     const width = Math.max(24, e.props.bodyColumns)
-    const bullet = (k: string, label: string, value?: string, opts?: { truncate?: boolean; accent?: boolean }) =>
+    const INDENT = 2
+    // 间距（单位是字符格，可以带小数）：条内行距 < 条与条之间（约 3 倍）< 大段标题上方
+    // 这一版 Claude Code 只认数字，不认 xs/sm/md 这类档位名
+    const GAP_IN = 0.4
+    const GAP_ITEM = 1.2
+    const GAP_SUB = 1.5
+    const GAP_SECTION = 2.5
+    // 一行「标签：正文」：标签次要色，正文主色；正文长了在自己那一列里折行
+    const field = (k: string, label: string, value?: string, opts?: { accent?: boolean }) =>
       value ? (
-        <Text key={k} wrap={opts?.truncate ? 'truncate-end' : undefined}>
-          <Text bold dimColor={!opts?.accent} color={opts?.accent ? 'success' : undefined}>
+        <Box key={k} flexDirection="row">
+          <Text dimColor={!opts?.accent} color={opts?.accent ? 'success' : undefined}>
             {label}：
           </Text>
-          {value}
-        </Text>
+          <Box flexShrink={1}>
+            <Text>{value}</Text>
+          </Box>
+        </Box>
       ) : null
     const sep = (k: string) => (
       <Text key={k} dimColor>
         ·
       </Text>
     )
-    // 收起时第 2 行显示的关键字段
-    const keyField = (v: View): [string, string | undefined] =>
-      v.kind === 'ask' ? ['要对方回', v.expect] : v.kind === 'decide' ? ['建议', v.suggestion] : ['什么时候', v.when]
+    const plainText = (md: string) =>
+      md
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/^\s*[-*]\s+/gm, '')
+        .replace(/\s*\n+\s*/g, ' ')
+        .trim()
     const replyHint = (v: View) => {
       const f = v.origin.type === 'file' ? fileList.find(x => x.key === (v.origin as { key: string }).key) : undefined
       return f?.owner ? `已复制，去${f.owner}里粘贴` : '已复制，去维护这份清单的对话里粘贴'
@@ -1234,18 +1248,28 @@ export const register: Register = on => {
       const isLongFwd = fwdLines.length > 2 || fwd.length > 140
       const shownFwd = isFwdOpen || !isLongFwd ? fwdLines : [clip(fwdLines.slice(0, 2).join(' '), 140)]
       const fileKey = v.origin.type === 'file' ? v.origin.key : ''
-      const [kLabel, kValue] = keyField(v)
-      const actions: { key: string; label: string; strong?: boolean; run: () => unknown }[] = []
+      // 操作：一行安静的次要色文字按钮，没有主按钮
+      const actions: { key: string; label: string; run: () => unknown }[] = []
+      if (v.kind === 'ask' && fwd) {
+        actions.push({
+          key: `copy-${v.key}`,
+          label: '复制转发',
+          run: async () => {
+            const r = await $.ui.copy({ text: fwd, surface: e.surface })
+            $.ui.toast(r.isCopied ? `已复制 ${v.id} 的转发文字` : '复制失败')
+          },
+        })
+      }
+      if (v.kind === 'ask' && chat && !chat.manual && !fwd) {
+        actions.push({ key: `draft-${v.key}`, label: '起草转发', run: () => $.clock.after(0, () => bg(draftForward($, chat.id))) })
+      }
       if (fileKey) {
-        actions.push({ key: `done-${v.key}`, label: '完成', strong: true, run: () => markFileItem($, fileKey, v.id, 'done') })
+        actions.push({ key: `done-${v.key}`, label: '完成', run: () => markFileItem($, fileKey, v.id, 'done') })
         actions.push({ key: `dismiss-${v.key}`, label: '忽略', run: () => markFileItem($, fileKey, v.id, 'dismiss') })
       }
       if (chat) {
-        actions.push({ key: `done-${v.key}`, label: '完成', strong: true, run: () => setStatus($, chat.id, 'done') })
+        actions.push({ key: `done-${v.key}`, label: '完成', run: () => setStatus($, chat.id, 'done') })
         actions.push({ key: `dismiss-${v.key}`, label: '忽略', run: () => setStatus($, chat.id, 'dismissed') })
-      }
-      if (v.kind === 'ask' && chat && !chat.manual && fwd && isOpenDetail) {
-        actions.push({ key: `draft-${v.key}`, label: '重新起草', run: () => $.clock.after(0, () => bg(draftForward($, chat.id))) })
       }
       const replyText = `关于 ${v.id}（${v.title}）：`
       actions.push({
@@ -1258,7 +1282,10 @@ export const register: Register = on => {
           $.ui.toast(r.isCopied ? replyHint(v) : '复制失败')
         },
       })
-      if (here && chat?.sourceUuid && isOpenDetail) {
+      if (isOpenDetail && v.kind === 'ask' && chat && !chat.manual && fwd) {
+        actions.push({ key: `redraft-${v.key}`, label: '重新起草', run: () => $.clock.after(0, () => bg(draftForward($, chat.id))) })
+      }
+      if (isOpenDetail && here && chat?.sourceUuid) {
         actions.push({
           key: `goto-${v.key}`,
           label: '定位',
@@ -1268,49 +1295,59 @@ export const register: Register = on => {
           },
         })
       }
+
       const idCols = cols(v.id) + 2
       const arrow = isOpenDetail ? ' ▾' : ' ▸'
-      const titleLabel = `${clipCols(`${n}. ${v.title}`, width - idCols - 2)}${arrow}`
-      const isClipped = cols(`${n}. ${v.title}`) > width - idCols - 2
+      const titleRoom = width - idCols - 2
+      const isClipped = cols(`${n}. ${v.title}`) > titleRoom
+      const titleLabel = `${clipCols(`${n}. ${v.title}`, titleRoom)}${arrow}`
+      // 背景收起时最多两行：按面板宽度估算两行能放多少
+      const bgFlat = v.background ? plainText(v.background) : ''
+      const bgRoom = 2 * (width - INDENT - cols('背景：')) - 8
+      const bgLong = Boolean(v.background && (cols(bgFlat) > bgRoom || v.background.includes('\n')))
+
       return (
-        <Box key={`it-${v.key}`} flexDirection="column" marginTop={1}>
+        <Box key={`it-${v.key}`} flexDirection="column" marginTop={GAP_ITEM} rowGap={GAP_IN}>
           <Box flexDirection="row" columnGap={1}>
             <Box flexGrow={1} flexShrink={1}>
               <Button key={`open-${v.key}`} label={titleLabel} plain onPress={() => toggleDetail(v.key)} />
             </Box>
             <Text dimColor>{v.id}</Text>
           </Box>
-          <Box flexDirection="column" paddingLeft={2}>
-            {!isOpenDetail && (kValue ? bullet(`key-${v.key}`, kLabel, kValue.replace(/\s*\n+\s*/g, ' '), { truncate: true, accent: v.kind === 'decide' }) : v.background ? bullet(`key-${v.key}`, '背景', v.background.replace(/\s*\n+\s*/g, ' '), { truncate: true }) : null)}
+          <Box flexDirection="column" paddingLeft={INDENT} rowGap={GAP_IN}>
+            {isOpenDetail && isClipped && <Text bold>{v.title}</Text>}
+            {v.kind === 'ask' && field(`who-${v.key}`, '找谁', v.who)}
+            {v.kind === 'later' && field(`when-${v.key}`, '什么时候', v.when)}
+            {v.background && !bgLong && field(`bg-${v.key}`, '背景', v.background)}
+            {v.background && bgLong && !isOpenDetail && (
+              <Box key={`bg-${v.key}`} flexDirection="column">
+                {field(`bgt-${v.key}`, '背景', clipCols(bgFlat, bgRoom))}
+                <Box paddingLeft={cols('背景：')}>
+                  <Button key={`bgmore-${v.key}`} label="展开 ▸" plain dimColor onPress={() => toggleDetail(v.key)} />
+                </Box>
+              </Box>
+            )}
+            {v.background && bgLong && isOpenDetail && (
+              <Box key={`bgm-${v.key}`} flexDirection="column">
+                <Text dimColor>背景：</Text>
+                <Markdown text={v.background} />
+              </Box>
+            )}
+            {v.kind === 'ask' && field(`exp-${v.key}`, '要对方回', v.expect)}
+            {v.kind === 'decide' && field(`opt-${v.key}`, '可选', v.options)}
+            {v.kind === 'decide' && field(`sug-${v.key}`, '建议', v.suggestion, { accent: true })}
+            {v.kind === 'later' && field(`why-${v.key}`, '为什么要你点头', v.why)}
             {isOpenDetail && (
-              <Box key={`detail-${v.key}`} flexDirection="column">
-                {isClipped && <Text bold>{v.title}</Text>}
-                {v.kind === 'ask' && bullet(`who-${v.key}`, '找谁', v.who)}
-                {v.kind === 'later' && bullet(`when-${v.key}`, '什么时候', v.when)}
-                {v.background && !v.background.includes('\n') && bullet(`bg-${v.key}`, '背景', v.background)}
-                {v.background && v.background.includes('\n') && (
-                  <Box key={`bgm-${v.key}`} flexDirection="column">
-                    <Text bold dimColor>
-                      背景：
-                    </Text>
-                    <Markdown text={v.background} />
-                  </Box>
-                )}
-                {v.kind === 'ask' && bullet(`exp-${v.key}`, '要对方回', v.expect)}
-                {v.kind === 'decide' && bullet(`opt-${v.key}`, '可选', v.options)}
-                {v.kind === 'decide' && bullet(`sug-${v.key}`, '建议', v.suggestion, { accent: true })}
-                {v.kind === 'later' && bullet(`why-${v.key}`, '为什么要你点头', v.why)}
+              <Box key={`detail-${v.key}`} flexDirection="column" rowGap={GAP_IN}>
                 {v.links.map((l, i) => (
-                  <Box key={`lkl-${v.key}-${i}`} flexDirection="row" columnGap={0}>
-                    <Text bold dimColor>
-                      {l.label}：
-                    </Text>
+                  <Box key={`lkl-${v.key}-${i}`} flexDirection="row">
+                    <Text dimColor>{l.label}：</Text>
                     <Link href={l.url} label="打开 ↗" />
                   </Box>
                 ))}
-                {chat && !here && chat.sessionLabel && bullet(`src-${v.key}`, '来自', `「${chat.sessionLabel}」`, { truncate: true })}
+                {chat && !here && chat.sessionLabel && field(`src-${v.key}`, '来自', `「${chat.sessionLabel}」`)}
                 {v.kind === 'ask' && fwd && (
-                  <Box flexDirection="column" marginTop={1}>
+                  <Box flexDirection="column" marginTop={GAP_IN}>
                     <Text dimColor>可直接转发：</Text>
                     <Markdown text={shownFwd.map(l => `> ${l}`).join('\n>\n')} />
                     {isLongFwd && (
@@ -1320,24 +1357,10 @@ export const register: Register = on => {
                 )}
               </Box>
             )}
-            <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1}>
-              {v.kind === 'ask' && fwd && (
-                <Button
-                  key={`copy-${v.key}`}
-                  label="复制转发文字"
-                  variant="primary"
-                  onPress={async () => {
-                    const r = await $.ui.copy({ text: fwd, surface: e.surface })
-                    $.ui.toast(r.isCopied ? `已复制 ${v.id} 的转发文字` : '复制失败')
-                  }}
-                />
-              )}
-              {v.kind === 'ask' && chat && !chat.manual && !fwd && (
-                <Button key={`draft-${v.key}`} label="起草转发文字" variant="primary" onPress={() => $.clock.after(0, () => bg(draftForward($, chat.id)))} />
-              )}
+            <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} marginTop={GAP_IN}>
               {actions.flatMap((a, i) => [
                 ...(i > 0 ? [sep(`sep-${a.key}`)] : []),
-                <Button key={a.key} label={a.label} plain dimColor={!a.strong} onPress={() => a.run()} />,
+                <Button key={a.key} label={a.label} plain dimColor onPress={() => a.run()} />,
               ])}
             </Box>
           </Box>
@@ -1345,42 +1368,58 @@ export const register: Register = on => {
       )
     }
 
-    // 已办完的一行：概况；点它在原位置展开详情
-    const doneRow = (v: View) => {
+    // 已办完：收起时是一行概况；「展开全部」后每条都是详情（替换概况，不并存）
+    const doneView = (v: View, detailed: boolean) => {
       const mark = v.origin.type === 'file' ? v.origin.mark : undefined
       const chat = v.origin.type === 'chat' ? v.origin.item : undefined
       const fileKey = v.origin.type === 'file' ? v.origin.key : ''
-      const dk = `d-${v.key}`
-      const isOpenDetail = openIds.includes(dk)
-      const text = !v.closedText ? v.title : v.closedText.length < 10 ? `${v.title}：${v.closedText}` : v.closedText
-      const date = v.closedAt ? `${fmtTime(v.closedAt).slice(0, 5)}：` : ''
-      const tail = mark || chat ? 6 : 0
+      const date = v.closedAt ? fmtTime(v.closedAt).slice(0, 5) : ''
+      const undo = mark ? (
+        <Button key={`undo-${v.key}`} label="撤销" plain dimColor onPress={() => markFileItem($, fileKey, v.id, 'undo')} />
+      ) : chat ? (
+        <Button key={`reopen-${v.key}`} label="恢复" plain dimColor onPress={() => setStatus($, chat.id, 'open')} />
+      ) : null
+      if (!detailed) {
+        const text = !v.closedText ? v.title : v.closedText.length < 10 ? `${v.title}：${v.closedText}` : v.closedText
+        return (
+          <Box key={`done-row-${v.key}`} flexDirection="row" columnGap={1}>
+            <Box flexGrow={1} flexShrink={1}>
+              <Text dimColor wrap="truncate-end">
+                {date ? `${date}：` : ''}
+                {text}
+              </Text>
+            </Box>
+            {undo}
+          </Box>
+        )
+      }
       return (
-        <Box key={`done-row-${v.key}`} flexDirection="column">
+        <Box key={`done-detail-${v.key}`} flexDirection="column" marginTop={GAP_ITEM} rowGap={GAP_IN}>
           <Box flexDirection="row" columnGap={1}>
             <Box flexGrow={1} flexShrink={1}>
-              <Button key={`dopen-${v.key}`} label={clipCols(`${date}${text}`, width - 2 - tail)} plain dimColor onPress={() => toggleDetail(dk)} />
-            </Box>
-            {mark && <Button key={`undo-${v.key}`} label="撤销" plain dimColor onPress={() => markFileItem($, fileKey, v.id, 'undo')} />}
-            {chat && <Button key={`reopen-${v.key}`} label="恢复" plain dimColor onPress={() => setStatus($, chat.id, 'open')} />}
-          </Box>
-          {isOpenDetail && (
-            <Box key={`ddetail-${v.key}`} flexDirection="column" paddingLeft={2} marginBottom={1}>
               <Text bold>
-                {v.title} <Text dimColor>{v.id}</Text>
+                {date ? `${date}　` : ''}
+                {v.title}
               </Text>
-              {v.closedText && <Text dimColor>{v.closedText}</Text>}
-              {v.background && <Markdown text={v.background} />}
-              {v.links.map((l, i) => (
-                <Box key={`dl-${v.key}-${i}`} flexDirection="row">
-                  <Text bold dimColor>
-                    {l.label}：
-                  </Text>
-                  <Link href={l.url} label="打开 ↗" />
-                </Box>
-              ))}
             </Box>
-          )}
+            <Text dimColor>{v.id}</Text>
+          </Box>
+          <Box flexDirection="column" paddingLeft={INDENT} rowGap={GAP_IN}>
+            {field(`dn-${v.key}`, '办完', v.closedText)}
+            {v.background && (
+              <Box flexDirection="column">
+                <Text dimColor>背景：</Text>
+                <Markdown text={v.background} />
+              </Box>
+            )}
+            {v.links.map((l, i) => (
+              <Box key={`dl-${v.key}-${i}`} flexDirection="row">
+                <Text dimColor>{l.label}：</Text>
+                <Link href={l.url} label="打开 ↗" />
+              </Box>
+            ))}
+            {undo}
+          </Box>
         </Box>
       )
     }
@@ -1458,17 +1497,17 @@ export const register: Register = on => {
           )}
 
           {asks.length > 0 && (
-            <Box flexDirection="column" marginTop={2}>
+            <Box flexDirection="column" marginTop={GAP_SECTION}>
               {heading(`h1-${key}`, '一、需要你去问 / 回复的', asks.length)}
               {asks.map((v, i) => itemView(v, i + 1))}
             </Box>
           )}
 
           {decides.length + laters.length > 0 && (
-            <Box flexDirection="column" marginTop={2}>
+            <Box flexDirection="column" marginTop={GAP_SECTION}>
               {heading(`h2-${key}`, '二、需要你决定的', decides.length + laters.length)}
               {decides.length > 0 && (
-                <Box flexDirection="column" marginTop={1}>
+                <Box flexDirection="column" marginTop={GAP_SUB}>
                   <Text bold dimColor>
                     A. 现在就能定
                   </Text>
@@ -1476,7 +1515,7 @@ export const register: Register = on => {
                 </Box>
               )}
               {laters.length > 0 && (
-                <Box flexDirection="column" marginTop={1}>
+                <Box flexDirection="column" marginTop={GAP_SUB}>
                   <Text bold dimColor>
                     B. 到时请你点头
                   </Text>
@@ -1487,13 +1526,13 @@ export const register: Register = on => {
           )}
 
           {recent.length > 0 && (
-            <Box flexDirection="column" marginTop={2}>
+            <Box flexDirection="column" marginTop={GAP_SECTION}>
               <Box flexDirection="row" alignItems="center" columnGap={1}>
                 {dot('green', '已办完')}
                 {heading(`h3-${key}`, '三、最近已办完', recent.length)}
               </Box>
-              <Box flexDirection="column" paddingLeft={2} marginTop={1}>
-                {shownDone.map(doneRow)}
+              <Box flexDirection="column" paddingLeft={INDENT} marginTop={GAP_IN}>
+                {shownDone.map(v => doneView(v, withClosed))}
                 {recent.length > DONE_SHOWN && (
                   <Button
                     key={`toggle-closed-${key}`}
