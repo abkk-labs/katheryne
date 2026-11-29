@@ -37,6 +37,8 @@ const addKind = atom({ plugin: 'katheryne', key: 'addKind' } as const, 'ask')
 const PREFIX: Record<Kind, string> = { ask: 'C', decide: 'D', later: 'L' }
 const KIND_TITLE: Record<Kind, string> = { ask: '要问 / 回复', decide: '要你定', later: '到时点头' }
 const DONE_SHOWN = 5
+// 能点的文字的颜色：Button 自己的 color 会被运行时丢掉，所以在 Button 里放一段带主题色的 Text（实测桌面和终端都保留）
+const LINK = 'suggestion'
 const WRITING_GRACE = 30_000 // 记账文件改动后 30 秒内读坏，当作正在写入
 const MODE_LABEL: Record<SourceMode, string> = { off: '关闭', file: '记账文件', extract: '自动抽取' }
 
@@ -966,6 +968,8 @@ function linkLabel(url: string) {
   }
 }
 
+type Tone = 'link' | 'success' | 'quiet'
+
 // 状态点：绿=通过，黄=留意，红=紧急，灰=关闭（三色只用在这里；用主题色，深浅主题都清楚）
 const DOT_COLOR = { green: 'success', yellow: 'warning', red: 'error', gray: 'inactive' } as const
 
@@ -1226,6 +1230,14 @@ export const register: Register = on => {
         ·
       </Text>
     )
+    // 能点的文字：链接色（完成用 success，忽略用次要色）
+    const linkBtn = (key: string, label: string, run: () => unknown, tone: Tone = 'link') => (
+      <Button key={key} label={label} plain onPress={() => run()}>
+        <Text color={tone === 'success' ? 'success' : tone === 'link' ? LINK : undefined} dimColor={tone === 'quiet'}>
+          {label}
+        </Text>
+      </Button>
+    )
     const plainText = (md: string) =>
       md
         .replace(/\*\*([^*]+)\*\*/g, '$1')
@@ -1249,7 +1261,7 @@ export const register: Register = on => {
       const shownFwd = isFwdOpen || !isLongFwd ? fwdLines : [clip(fwdLines.slice(0, 2).join(' '), 140)]
       const fileKey = v.origin.type === 'file' ? v.origin.key : ''
       // 操作：一行安静的次要色文字按钮，没有主按钮
-      const actions: { key: string; label: string; run: () => unknown }[] = []
+      const actions: { key: string; label: string; run: () => unknown; tone?: Tone }[] = []
       if (v.kind === 'ask' && fwd) {
         actions.push({
           key: `copy-${v.key}`,
@@ -1264,12 +1276,12 @@ export const register: Register = on => {
         actions.push({ key: `draft-${v.key}`, label: '起草转发', run: () => $.clock.after(0, () => bg(draftForward($, chat.id))) })
       }
       if (fileKey) {
-        actions.push({ key: `done-${v.key}`, label: '完成', run: () => markFileItem($, fileKey, v.id, 'done') })
-        actions.push({ key: `dismiss-${v.key}`, label: '忽略', run: () => markFileItem($, fileKey, v.id, 'dismiss') })
+        actions.push({ key: `done-${v.key}`, label: '完成', tone: 'success', run: () => markFileItem($, fileKey, v.id, 'done') })
+        actions.push({ key: `dismiss-${v.key}`, label: '忽略', tone: 'quiet', run: () => markFileItem($, fileKey, v.id, 'dismiss') })
       }
       if (chat) {
-        actions.push({ key: `done-${v.key}`, label: '完成', run: () => setStatus($, chat.id, 'done') })
-        actions.push({ key: `dismiss-${v.key}`, label: '忽略', run: () => setStatus($, chat.id, 'dismissed') })
+        actions.push({ key: `done-${v.key}`, label: '完成', tone: 'success', run: () => setStatus($, chat.id, 'done') })
+        actions.push({ key: `dismiss-${v.key}`, label: '忽略', tone: 'quiet', run: () => setStatus($, chat.id, 'dismissed') })
       }
       const replyText = `关于 ${v.id}（${v.title}）：`
       actions.push({
@@ -1310,7 +1322,10 @@ export const register: Register = on => {
         <Box key={`it-${v.key}`} flexDirection="column" marginTop={GAP_ITEM} rowGap={GAP_IN}>
           <Box flexDirection="row" columnGap={1}>
             <Box flexGrow={1} flexShrink={1}>
-              <Button key={`open-${v.key}`} label={titleLabel} plain onPress={() => toggleDetail(v.key)} />
+              <Button key={`open-${v.key}`} label={titleLabel} plain onPress={() => toggleDetail(v.key)}>
+                <Text bold>{clipCols(`${n}. ${v.title}`, titleRoom)}</Text>
+                <Text color={LINK}>{arrow}</Text>
+              </Button>
             </Box>
             <Text dimColor>{v.id}</Text>
           </Box>
@@ -1323,7 +1338,7 @@ export const register: Register = on => {
               <Box key={`bg-${v.key}`} flexDirection="column">
                 {field(`bgt-${v.key}`, '背景', clipCols(bgFlat, bgRoom))}
                 <Box paddingLeft={cols('背景：')}>
-                  <Button key={`bgmore-${v.key}`} label="展开 ▸" plain dimColor onPress={() => toggleDetail(v.key)} />
+                  {linkBtn(`bgmore-${v.key}`, '展开 ▸', () => toggleDetail(v.key))}
                 </Box>
               </Box>
             )}
@@ -1351,7 +1366,7 @@ export const register: Register = on => {
                     <Text dimColor>可直接转发：</Text>
                     <Markdown text={shownFwd.map(l => `> ${l}`).join('\n>\n')} />
                     {isLongFwd && (
-                      <Button key={`fwdmore-${v.key}`} label={isFwdOpen ? '收起 ▴' : '展开全文 ▾'} plain dimColor onPress={() => toggleFwd(v.key)} />
+                      linkBtn(`fwdmore-${v.key}`, isFwdOpen ? '收起 ▴' : '展开全文 ▾', () => toggleFwd(v.key))
                     )}
                   </Box>
                 )}
@@ -1360,7 +1375,7 @@ export const register: Register = on => {
             <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} marginTop={GAP_IN}>
               {actions.flatMap((a, i) => [
                 ...(i > 0 ? [sep(`sep-${a.key}`)] : []),
-                <Button key={a.key} label={a.label} plain dimColor onPress={() => a.run()} />,
+                linkBtn(a.key, a.label, () => a.run(), a.tone),
               ])}
             </Box>
           </Box>
@@ -1375,9 +1390,9 @@ export const register: Register = on => {
       const fileKey = v.origin.type === 'file' ? v.origin.key : ''
       const date = v.closedAt ? fmtTime(v.closedAt).slice(0, 5) : ''
       const undo = mark ? (
-        <Button key={`undo-${v.key}`} label="撤销" plain dimColor onPress={() => markFileItem($, fileKey, v.id, 'undo')} />
+        linkBtn(`undo-${v.key}`, '撤销', () => markFileItem($, fileKey, v.id, 'undo'))
       ) : chat ? (
-        <Button key={`reopen-${v.key}`} label="恢复" plain dimColor onPress={() => setStatus($, chat.id, 'open')} />
+        linkBtn(`reopen-${v.key}`, '恢复', () => setStatus($, chat.id, 'open'))
       ) : null
       if (!detailed) {
         const text = !v.closedText ? v.title : v.closedText.length < 10 ? `${v.title}：${v.closedText}` : v.closedText
@@ -1533,15 +1548,8 @@ export const register: Register = on => {
               </Box>
               <Box flexDirection="column" paddingLeft={INDENT} marginTop={GAP_IN}>
                 {shownDone.map(v => doneView(v, withClosed))}
-                {recent.length > DONE_SHOWN && (
-                  <Button
-                    key={`toggle-closed-${key}`}
-                    label={withClosed ? '收起 ▴' : `展开全部（${recent.length}）▾`}
-                    plain
-                    dimColor
-                    onPress={() => update($, showClosed, v => !v)}
-                  />
-                )}
+                {recent.length > DONE_SHOWN &&
+                  linkBtn(`toggle-closed-${key}`, withClosed ? '收起 ▴' : `展开全部（${recent.length}）▾`, () => update($, showClosed, v => !v))}
               </Box>
             </Box>
           )}
@@ -1588,13 +1596,7 @@ export const register: Register = on => {
           )
         })}
         <Box flexDirection="row" flexWrap="wrap" gap={1} marginTop={1}>
-          <Button
-            key="toggle-off"
-            label={withOff ? '隐藏已关闭来源' : `显示已关闭来源${hiddenCount ? `（${hiddenCount} 项）` : ''}`}
-            plain
-            dimColor
-            onPress={() => update($, showOff, v => !v)}
-          />
+          {linkBtn('toggle-off', withOff ? '隐藏已关闭来源' : `显示已关闭来源${hiddenCount ? `（${hiddenCount} 项）` : ''}`, () => update($, showOff, v => !v))}
         </Box>
       </Box>
     )
@@ -1641,20 +1643,15 @@ export const register: Register = on => {
         <Box flexDirection="column" marginTop={1}>
           <Text>· 从对话里自动整理（用 Haiku，消耗少量额度）</Text>
           <Box paddingLeft={2}>
-            <Button key="guide-extract" label={`在「${basename(here)}」开启自动抽取`} plain onPress={() => bg(setSource($, here, 'extract'))} />
+            {linkBtn('guide-extract', `在「${basename(here)}」开启自动抽取`, () => bg(setSource($, here, 'extract')))}
           </Box>
           <Text>· 读一个记账文件（JSON，谁写都行，格式见 README）</Text>
           <Box paddingLeft={2}>
-            <Button
-              key="guide-file"
-              label="指定记账文件"
-              plain
-              onPress={() => $.prompt.fill({ text: `/katheryne-source ${basename(here)} file ~/${defaultFile(here)}`, mode: 'replace' })}
-            />
+            {linkBtn('guide-file', '指定记账文件', () => $.prompt.fill({ text: `/katheryne-source ${basename(here)} file ~/${defaultFile(here)}`, mode: 'replace' }))}
           </Box>
           <Text>· 自己手动加</Text>
           <Box paddingLeft={2}>
-            <Button key="guide-add" label="手动加一条" plain onPress={() => update($, showAdd, () => true)} />
+            {linkBtn('guide-add', '手动加一条', () => update($, showAdd, () => true))}
           </Box>
         </Box>
       </Box>
@@ -1671,31 +1668,19 @@ export const register: Register = on => {
             <Text bold>{count(visibleOpen, 'later')}</Text>
           </Text>
           <Box key="top-spacer" flexGrow={1} />
-          <Button
-            key="toggle-sources"
-            label={`来源 · ${enabledCount} 开 ${withSources ? '▴' : '▾'}`}
-            plain
-            dimColor
-            onPress={async () => {
+          {linkBtn('toggle-sources', `来源 · ${enabledCount} 开 ${withSources ? '▴' : '▾'}`, async () => {
               if (!withSources) bg(refreshProjects($))
               await update($, showSources, v => !v)
-            }}
-          />
-          <Button key="toggle-add" label={isAdding ? '取消' : '＋'} plain dimColor onPress={() => update($, showAdd, v => !v)} />
-          <Button
-            key="scan"
-            label="刷新"
-            plain
-            dimColor
-            onPress={() => {
+            })}
+          {linkBtn('toggle-add', isAdding ? '取消' : '＋', () => update($, showAdd, v => !v))}
+          {linkBtn('scan', '刷新', () => {
               $.clock.after(0, () => {
                 bg(refreshProjects($, { light: true }))
                 bg(loadFiles($, { force: true }))
                 bg(extract($, { fresh: true }))
                 bg(crossScan($))
               })
-            }}
-          />
+            })}
         </Box>
         {statusLine ? (
           <Text dimColor>

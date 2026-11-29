@@ -50,7 +50,7 @@ const fields = async (ui: { findAll: (q: { type: string }) => Promise<{ text?: s
   return out
 }
 
-test('默认排版：接近待办文档，标题、找谁、背景、要对方回 / 建议 / 什么时候；操作是安静的文字，没有主按钮', async ($, on) => {
+test('默认排版：接近待办文档；能点的文字用链接色，和正文区分；没有主按钮', async ($, on) => {
   const { clock, fake } = setup(on, {
     store: {
       ...STORE,
@@ -94,7 +94,19 @@ test('默认排版：接近待办文档，标题、找谁、背景、要对方�
   expect(b.slice(b.indexOf('1. 找设计：确认首页配色 ▸') + 1, b.indexOf('1. 找设计：确认首页配色 ▸') + 5)).toEqual(['复制转发', '完成', '忽略', '回复'])
   const all = await ui.findAll({ type: 'Button' })
   expect(all.some(x => x.props?.variant === 'primary')).toBe(false)
-  expect(all.filter(x => ['复制转发', '完成', '忽略', '回复'].includes(String(x.props?.label))).every(x => x.props?.dimColor === true)).toBe(true)
+  // 能点的文字和正文分开：复制转发 / 回复 / ▸ 用链接色，完成用 success，忽略用次要色
+  const colorOf = async (text: string) => {
+    const el = (await ui.findAll({ type: 'Text', text: new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }))[0]
+    return el?.props?.dimColor ? 'dim' : el?.props?.color
+  }
+  expect(await colorOf('复制转发')).toBe('suggestion')
+  expect(await colorOf('回复')).toBe('suggestion')
+  expect(await colorOf('完成')).toBe('success')
+  expect(await colorOf('忽略')).toBe('dim')
+  expect(await colorOf(' ▸')).toBe('suggestion')
+  expect((await ui.find({ type: 'Text', text: '1. 找设计：确认首页配色' }))?.props?.bold).toBe(true)
+  // 正文和标签颜色不变
+  expect((await ui.find({ type: 'Text', text: '设计' }))?.props?.color).toBeUndefined()
   // 另一个项目的来源默认关闭：不显示
   expect(t.some(x => /另一个项目的事/.test(x))).toBe(false)
   expect(t.some(x => /^\d\d-\d\d：已经办完的一项：已回复$/.test(x))).toBe(true)
