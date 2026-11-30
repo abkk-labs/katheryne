@@ -358,9 +358,17 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => {
     void host.refresh()
-    if (typeof ctx.interval !== 'function') return () => {}
-    return ctx.interval(() => { void host.refresh() }, pollMs)
-  }, 'katheryne: ledger poll')
+    return () => {}
+  }, 'katheryne: initial refresh')
+
+  // The timer service must be injected before reading ctx.interval; Cordis
+  // throws "cannot get property timer without inject" otherwise.
+  ctx.inject(['timer'], (timerCtx) => {
+    timerCtx.effect(
+      () => timerCtx.interval(() => { void host.refresh() }, pollMs),
+      'katheryne: ledger poll',
+    )
+  })
 
   ctx.inject(['connection'], (connectionCtx) => {
     connectionCtx.effect(() => {
