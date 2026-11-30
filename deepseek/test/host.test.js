@@ -361,6 +361,13 @@ test('me.json 添加/完成/撤销/采纳建议直接改文件，不写事件', 
     assert.equal(saved.items[0].doneAt, undefined)
     assert.equal(saved.items[0].doneNote, undefined)
 
+    const dismissed = await host.action('me', 'Q-1', 'dismiss')
+    assert.equal(dismissed.ok, true)
+    saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.equal(saved.items[0].status, 'done')
+    assert.equal(saved.items[0].doneNote, '已忽略')
+    await host.action('me', 'Q-1', 'undo')
+
     // 给 D-1 加个建议，再采纳
     const raw = JSON.parse(await readFile(mePath, 'utf8'))
     raw.items[1].suggestion = '照常'
