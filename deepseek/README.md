@@ -12,7 +12,7 @@
 2. 在 dsh 的 **Plugins → Add plugin** 里选这个目录：
 
    ```
-   ~/Documents/Katheryne-dsh/deepseek
+   ~/Documents/Katheryne/deepseek
    ```
 
    装好后 Plugins 列表里会多一行 **Katheryne**。如果宿主暴露了 `plugin_manager` 工具，也可以 `install_bundle` 指向同一个目录。
@@ -32,7 +32,7 @@
 
    改完 dsh 会重载这个插件；没重载就重启 dsh。
 
-**不填 `ledgerPath` 会怎样**：面板只显示一句「先在插件配置里填记账文件路径」，输入框上方横条不显示。不会去猜路径，也不会去读 `~/.claude/kk-todo` 以外的任何地方。
+**不填 `ledgerPath` 会怎样**：面板只显示一句「先在插件配置里填记账文件路径」，输入框上方横条不显示。不会去猜路径，只读你配置的那个文件。
 
 ## 用起来
 

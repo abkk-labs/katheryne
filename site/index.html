@@ -161,11 +161,11 @@ footer a { color: var(--ink-2); }
         <h1>AI 在替你干活，<br>只把要你拍板的事留给你。</h1>
         <p class="lede">Katheryne 常驻在 AI 对话旁边，把散在各个对话里、需要你本人处理的事收成一张清单：要你去问的、要你定的、到时候要你点头的。点一下完成，记账的 AI 就知道了。</p>
         <div class="hosts" role="group" aria-label="选择你用的 AI 编程工具">
-          <a class="host ready" href="#install"><strong>Claude Code</strong><small>可安装 · 1.1</small></a>
+          <a class="host ready" href="#install"><strong>Claude Code</strong><small>可安装 · 1.2</small></a>
+          <a class="host ready" href="#install-dsh"><strong>DeepSeek Harness</strong><small>可安装 · 预览</small></a>
           <span class="host soon" aria-disabled="true" title="还在做"><strong>Codex</strong><small>筹备中</small></span>
-          <span class="host soon" aria-disabled="true" title="还在做"><strong>DeepSeek Harness</strong><small>筹备中</small></span>
         </div>
-        <p class="under">读记账文件不花额度；三个版本共用同一套<a href="https://github.com/abkk-labs/katheryne/tree/main/spec" target="_blank" rel="noopener">记账规则</a>。</p>
+        <p class="under">不管在哪个工具里，看到的都是同一张清单；读记账文件不花额度。各版本共用同一套<a href="https://github.com/abkk-labs/katheryne/tree/main/spec" target="_blank" rel="noopener">记账规则</a>。</p>
       </div>
 
       <div class="demo" aria-label="面板示意">
@@ -193,9 +193,9 @@ footer a { color: var(--ink-2); }
     <div class="wrap">
       <div><div class="label">怎么运作</div><h2>一份记账文件，两边各管一半</h2></div>
       <div class="body">
-        <p>帮你干活的 AI 负责记账，Katheryne 负责摆在你眼前、收你的回应。它从不改记账文件，你的每次点击只追加一行事件，由记账的 AI 去处理。</p>
+        <p>帮你干活的 AI 负责记账，Katheryne 负责摆在你眼前、收你的回应。谁给你派的事谁记账，每个维护方一份记账文件，统一放在 <code>~/.katheryne/</code>；Katheryne 把它们收成一张清单。它从不改记账文件，你的每次点击只追加一行事件，由记账的 AI 去处理。</p>
         <div class="flow">
-          <div><b>记账</b><span>某个 AI 对话把要你处理的事写进 <code>mond.json</code> 这样的记账文件。</span></div>
+          <div><b>记账</b><span>派事的 AI 把要你处理的事写进自己的记账文件，比如 <code>~/.katheryne/mond.json</code>。</span></div>
           <div><b>摆出来</b><span>Katheryne 每 15 秒看一次，有新事就提醒，常驻在面板和输入框上方。</span></div>
           <div><b>你回应</b><span>点完成、回复或采纳建议，写进 <code>-events.jsonl</code>，记账的 AI 接着办。</span></div>
         </div>
@@ -230,6 +230,33 @@ footer a { color: var(--ink-2); }
     </div>
   </section>
 
+  <section class="block" id="install-dsh">
+    <div class="wrap">
+      <div><div class="label">安装 · DEEPSEEK HARNESS</div><h2>装进 dsh 的右侧栏</h2></div>
+      <div class="body">
+        <ol class="steps">
+          <li><div>
+            <p>同样先把仓库拉到本机（已经拉过就跳过）。适配的是 DeepSeek Harness 0.2.2-rc.5，dsh 还在预览期，升级后可能要等这边跟进。</p>
+            <div class="cmd"><code>git clone https://github.com/abkk-labs/katheryne.git ~/Documents/Katheryne</code><button type="button" data-copy>复制</button></div>
+          </div></li>
+          <li><div>
+            <p>在 dsh 里点 <b>Plugins → Add plugin</b>，选这个文件夹：</p>
+            <div class="cmd"><code>~/Documents/Katheryne/deepseek</code><button type="button" data-copy>复制</button></div>
+          </div></li>
+          <li><div>
+            <p>告诉它记账文件在哪。打开 <span class="k">~/.dsh/profiles/desktop/cordis.patch.yml</span>，在 katheryne 那一行下面加：</p>
+            <div class="cmd"><code>  config: { ledgerPath: ~/.katheryne/mond.json }</code><button type="button" data-copy>复制</button></div>
+            <p class="note">没填之前，面板只会提示你先填路径，不会自己去猜。</p>
+          </div></li>
+          <li><div>
+            <p>打开任意对话：输入框上方有一行 <span class="k">Katheryne  要你定 …</span>，点「打开」，右侧栏就是清单。</p>
+            <p class="note">dsh 没有系统通知，新事项用页面内的提示代替；回复只能直接发给 dsh 里的对话，发给别的工具时会自动复制。</p>
+          </div></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
   <section class="block" id="feats">
     <div class="wrap">
       <div><div class="label">能做什么</div><h2>该你出手的时候，它会出声</h2></div>
@@ -249,7 +276,9 @@ footer a { color: var(--ink-2); }
       <div><div class="label">常见问题</div><h2>装之前想问的</h2></div>
       <div class="body">
         <details><summary>会花我的额度吗？</summary><p>读记账文件和手动添加都不花。只有开了「自动抽取」的项目，才会用模型读对话，默认用最便宜的 haiku，可以用 <span class="k">/katheryne model</span> 换。</p></details>
-        <details><summary>Codex 和 DeepSeek Harness 什么时候能用？</summary><p>还在做。各家的插件写法不一样，所以由各自的 AI 按同一套记账规则来实现；做好了这里的按钮会亮起来。</p></details>
+        <details><summary>Codex 什么时候能用？</summary><p>还在做。各家的插件写法不一样，所以由各自的 AI 按同一套记账规则来实现；DeepSeek Harness 版就是这样做出来的。做好了这里的按钮会亮起来。</p></details>
+        <details><summary>在 Claude Code 和 dsh 里都装了，会有两份清单吗？</summary><p>不会。两边读的是同样的记账文件，在一边点了完成，另一边十几秒内也跟着变。</p></details>
+        <details><summary>好几个 AI 都在给我派事怎么办？</summary><p>各记各的账：每个 AI 写自己的一份记账文件，都放在 <code>~/.katheryne/</code> 下，Katheryne 按来源分组显示成一张清单。别让几个 AI 合写同一份文件。</p></details>
         <details><summary>记账文件要谁来写？</summary><p>任何能写 JSON 的 AI 或脚本都行。格式和示例在仓库的 spec 文件夹里，没写的字段就不显示。</p></details>
         <details><summary>同时开着几个对话会怎样？</summary><p>每个对话都会显示同一份清单，在哪个对话里点完成都算数。偶尔可能弹出重复的新事项提示。</p></details>
       </div>
