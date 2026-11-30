@@ -545,6 +545,7 @@ window.__ModuleLoader__.load({
           title: snapshot.error?.message || '',
         }, errorShort(snapshot.error)))
       }
+      children.push(h('span', { key: 'chevron', className: 'kk-dim' }, '›'))
       children.push(h('button', {
         key: 'open',
         type: 'button',
@@ -559,7 +560,7 @@ window.__ModuleLoader__.load({
           onClick: ackAll,
         }, '知道了'))
       }
-      return h('div', { className: 'kk-band', role: 'status' }, h(Styles), children)
+      return h('div', { className: 'kk-band', role: 'group', 'aria-label': 'Katheryne' }, h(Styles), children)
     }
 
     // ---------- 右侧栏面板 ----------
@@ -673,7 +674,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'kk-card' },
         head,
-        h('div', { className: 'kk-detail' }, detail),
+        detail.length ? h('div', { className: 'kk-detail' }, detail) : null,
         isOpen ? linksBlock : null,
         isOpen ? forwardBlock : null,
         actions.length ? h('div', { className: 'kk-actions' }, actions) : null,
@@ -858,7 +859,7 @@ window.__ModuleLoader__.load({
         h(Styles),
         header,
         banners,
-        !hasOpen && done.length === 0 && !snapshot.error && !snapshot.writing
+        !hasOpen && done.length === 0 && !snapshot.error && !snapshot.writing && !snapshot.bridgeError
           ? h('div', { className: 'kk-empty' },
             h('p', null, '现在没有需要你处理的事。'),
             h('p', { className: 'kk-empty-dim' }, `记账文件：${snapshot.ledgerPath}`))
