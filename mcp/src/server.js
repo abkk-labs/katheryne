@@ -65,7 +65,7 @@ export function copyMac(text) {
 
 /**
  * @param {object} options
- * @param {string} options.hostId 'claude-desktop' / 'codex'
+ * @param {string} options.hostId 'codex'
  * @param {string} options.hostName 界面上显示的宿主名
  * @param {string} options.version
  * @param {string|string[]} [options.ledgerPath]

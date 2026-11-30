@@ -51,7 +51,6 @@ async function buildNode(entry, outfile) {
 }
 
 const panelSize = await buildPanel()
-await buildNode('claude-desktop/src/main.js', 'claude-desktop/server/index.js')
 await buildNode('codex/src/main.js', 'codex/plugin/server/index.js')
 await buildNode('codex/src/hook.js', 'codex/plugin/hooks/katheryne-hook.js')
-console.log(`界面 ${Math.round(panelSize / 1024)} KB；已生成 claude-desktop/server、codex/plugin/server、codex/plugin/hooks`)
+console.log(`界面 ${Math.round(panelSize / 1024)} KB；已生成 codex/plugin/server、codex/plugin/hooks`)

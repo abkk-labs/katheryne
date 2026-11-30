@@ -16,7 +16,7 @@
   "interface": {
     "displayName": "Katheryne",
     "shortDescription": "需要你本人处理的事，一张清单",
-    "longDescription": "Katheryne 读 ~/.katheryne/ 下的记账文件，把各个 AI 对话或脚本攒给你的事整理成一张清单：要问 / 回复、要你定、到时点头。可以在对话侧面板或左侧栏打开清单，点完成、忽略、采纳建议、回复；回复会用 codex queue 排进维护方的 Codex 会话。会话开始时报一行待办，有新事项时提醒。手动添加的事写进 ~/.katheryne/me.json，Claude Code、Claude 桌面、DeepSeek Harness 版共用。",
+    "longDescription": "Katheryne 读 ~/.katheryne/ 下的记账文件，把各个 AI 对话或脚本攒给你的事整理成一张清单：要问 / 回复、要你定、到时点头。可以在对话侧面板或左侧栏打开清单，点完成、忽略、采纳建议、回复；回复会用 codex queue 排进维护方的 Codex 会话。会话开始时报一行待办，有新事项时提醒。手动添加的事写进 ~/.katheryne/me.json，Claude Code、DeepSeek Harness 版共用。",
     "developerName": "abkk-labs",
     "category": "Productivity",
     "capabilities": ["Read", "Write"],

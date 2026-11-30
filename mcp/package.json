@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Katheryne 共用 MCP server：Claude 桌面版和 Codex 版都用这一份",
+  "description": "Katheryne Codex 版的 MCP server",
   "license": "MIT",
   "scripts": {
     "build": "node build.mjs",

@@ -1,5 +1,5 @@
 /**
- * Katheryne 宿主层：Claude 桌面版和 Codex 版共用。
+ * Katheryne 宿主层：Codex 版用。
  *
  * - 读多份记账文件（只读），按文件分组；
  * - 总是读 ~/.katheryne/me.json；这一份由界面代用户直接改；

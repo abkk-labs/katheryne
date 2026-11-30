@@ -28,5 +28,3 @@ node_modules/
 # 共用 MCP server 的依赖和中间产物
 mcp/node_modules/
 mcp/dist/
-# Claude 桌面扩展包，发布到 GitHub Release，不进仓库
-*.mcpb

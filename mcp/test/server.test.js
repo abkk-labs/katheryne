@@ -1,5 +1,5 @@
 /**
- * 端到端：用 MCP 客户端连构建好的 server（claude-desktop / codex 两份产物），
+ * 端到端：用 MCP 客户端连构建好的 server（codex 的产物），
  * HOME 指到临时目录，只读写临时目录。另测 Codex 的 hook 和自动发现记账文件。
  */
 
@@ -21,7 +21,6 @@ const run = promisify(execFile)
 const REPO = fileURLToPath(new URL('../../', import.meta.url))
 const FIXTURES = join(REPO, 'spec/fixtures')
 const BUILDS = {
-  'claude-desktop': join(REPO, 'claude-desktop/server/index.js'),
   codex: join(REPO, 'codex/plugin/server/index.js'),
 }
 const HOOK = join(REPO, 'codex/plugin/hooks/katheryne-hook.js')
@@ -72,7 +71,6 @@ for (const [hostId, build] of Object.entries(BUILDS)) {
       assert.equal(content.mimeType, 'text/html;profile=mcp-app')
       assert.match(content.text, /<script type="module">/)
       assert.doesNotMatch(content.text, /<!--APP-->/)
-      if (hostId === 'claude-desktop') assert.equal(content._meta.ui.preferredDisplayMode, 'fullscreen')
 
       const shown = await client.callTool({ name: 'katheryne_show', arguments: {} })
       assert.match(textOf(shown), /要你定 2 · 要问 2 · 到时 1/)
