@@ -109,8 +109,11 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .tabs button .tag { font-size: 11px; color: var(--fg-3); margin-left: 6px; }
 .copy { margin-left: auto; flex: none; font: inherit; font-size: 13px; color: var(--fg-2); background: none; border: 1px solid var(--line-2); border-radius: 7px; padding: 3px 12px; cursor: pointer; }
 .copy:hover { color: var(--fg); }
-.prompt { padding: 18px 20px; font-family: var(--mono); font-size: 13.5px; line-height: 1.75; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
-.prompt .p { color: var(--ok); user-select: none; }
+.prompt { padding: 22px 24px; font-family: var(--sans); font-size: 15.5px; line-height: 1.85; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+.prompt .p { color: var(--accent); user-select: none; }
+.prompt .caret { display: inline-block; width: .55em; height: 1.15em; margin-left: 6px; vertical-align: -.2em; background: var(--accent); opacity: .75; animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .prompt .caret { animation: none; } }
 .prompt.soon { color: var(--fg-3); font-family: var(--sans); font-size: 14.5px; }
 details.manual { border-top: 1px solid var(--line); }
 details.manual summary { cursor: pointer; list-style: none; padding: 12px 20px; font-size: 13.5px; color: var(--fg-2); }
@@ -276,7 +279,7 @@ footer .sp { margin-left: auto; }
           </div>
 
           <div role="tabpanel" id="p-cc" aria-labelledby="t-cc">
-            <div class="prompt" data-prompt><span class="p">› </span>帮我安装 Katheryne 插件：把 https://github.com/abkk-labs/katheryne.git 克隆到 ~/Documents/Katheryne，然后把这个目录登记为本地插件市场（claude plugin marketplace add ~/Documents/Katheryne），再安装 katheryne@local-mods。装好后告诉我输入 /reload-plugins 和 /katheryne。</div>
+            <div class="prompt" data-prompt><span class="p">› </span>把 https://github.com/abkk-labs/katheryne 克隆到 ~/Documents/Katheryne，登记为本地插件市场后安装 katheryne@local-mods。先展示安装计划，等我确认后再执行，然后验证安装结果。<span class="caret" aria-hidden="true"></span></div>
             <details class="manual">
               <summary>自己装</summary>
               <div class="body">
@@ -289,7 +292,7 @@ footer .sp { margin-left: auto; }
           </div>
 
           <div role="tabpanel" id="p-dsh" aria-labelledby="t-dsh" hidden>
-            <div class="prompt" data-prompt><span class="p">› </span>帮我安装 Katheryne 插件：把 https://github.com/abkk-labs/katheryne.git 克隆到 ~/Documents/Katheryne，把 ~/Documents/Katheryne/deepseek 作为本地插件装上（Plugins → Add plugin，或用 plugin_manager 的 install_bundle），再在 ~/.dsh/profiles/desktop/cordis.patch.yml 里给 katheryne 加 config.ledgerPath，指向我的记账文件 ~/.katheryne/mond.json。</div>
+            <div class="prompt" data-prompt><span class="p">› </span>把 https://github.com/abkk-labs/katheryne 克隆到 ~/Documents/Katheryne，把其中的 deepseek 文件夹装成本地插件，记账文件指向 ~/.katheryne/mond.json。先展示安装计划，等我确认后再执行，然后验证安装结果。<span class="caret" aria-hidden="true"></span></div>
             <details class="manual">
               <summary>自己装</summary>
               <div class="body">
