@@ -8,6 +8,7 @@
 | `claude-code/` | Claude Code 插件 | 在用（1.1.x） |
 | `codex/` | Codex 版 | 待做，由 Codex 里的 AI 实现 |
 | `deepseek/` | DeepSeek Harness 版 | 待做，由 dsh 里的 AI 实现 |
+| `site/` | 引导页（介绍、三个版本入口、安装教程） | 发布在 claude.ai/artifact/Wi6PYfNjXp7UTX4Z8t2wb1 |
 
 规矩：
 - 规则只在 `spec/` 改；各版本只改自己的文件夹。
