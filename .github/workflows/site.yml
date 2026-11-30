@@ -1,0 +1,90 @@
+# 官网部署：site/ 上传到阿里云 OSS（香港）存储桶 katheryne-site，域名 katheryne.app 直接绑定该存储桶。
+# HTTPS 证书用 Let's Encrypt（HTTP-01 校验，校验文件放进同一个存储桶），每月 1 日自动续期并更新到 OSS 域名绑定上。
+name: site
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/site.yml']
+  schedule:
+    - cron: '0 3 1 * *'
+  workflow_dispatch:
+    inputs:
+      renew_cert:
+        description: '同时签发/续期 HTTPS 证书'
+        type: boolean
+        default: false
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+env:
+  BUCKET: katheryne-site
+  OSS_REGION: cn-hongkong
+  DOMAINS: katheryne.app www.katheryne.app
+  OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
+  OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 ossutil
+        run: |
+          curl -fsSL -o /tmp/ossutil.zip https://gosspublic.alicdn.com/ossutil/v2/2.1.1/ossutil-2.1.1-linux-amd64.zip
+          unzip -q /tmp/ossutil.zip -d /tmp/ossutil
+          sudo install /tmp/ossutil/*/ossutil /usr/local/bin/ossutil
+
+      - name: 上传 site/
+        if: github.event_name != 'schedule'
+        run: |
+          ossutil --region "$OSS_REGION" cp -r site/ "oss://$BUCKET/" -f --cache-control no-cache
+          ossutil --region "$OSS_REGION" cp site/index.html "oss://$BUCKET/index.html" -f \
+            --cache-control no-cache --content-type 'text/html; charset=utf-8'
+
+      - name: 签发证书并更新到 OSS 域名
+        if: github.event_name == 'schedule' || inputs.renew_cert
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq certbot >/dev/null
+
+          cat > /tmp/auth-hook.sh <<'EOF'
+          #!/bin/bash
+          set -e
+          printf '%s' "$CERTBOT_VALIDATION" > /tmp/acme-token
+          ossutil --region "$OSS_REGION" cp /tmp/acme-token "oss://$BUCKET/.well-known/acme-challenge/$CERTBOT_TOKEN" -f --content-type text/plain
+          sleep 5
+          EOF
+          cat > /tmp/cleanup-hook.sh <<'EOF'
+          #!/bin/bash
+          ossutil --region "$OSS_REGION" rm "oss://$BUCKET/.well-known/acme-challenge/$CERTBOT_TOKEN" -f || true
+          EOF
+          chmod +x /tmp/auth-hook.sh /tmp/cleanup-hook.sh
+
+          args=()
+          for d in $DOMAINS; do args+=(-d "$d"); done
+          sudo -E certbot certonly --manual --preferred-challenges http \
+            --manual-auth-hook /tmp/auth-hook.sh --manual-cleanup-hook /tmp/cleanup-hook.sh \
+            --non-interactive --agree-tos --register-unsafely-without-email \
+            --cert-name site "${args[@]}"
+
+          sudo cp /etc/letsencrypt/live/site/fullchain.pem /tmp/fullchain.pem
+          sudo cp /etc/letsencrypt/live/site/privkey.pem /tmp/privkey.pem
+          sudo chown "$USER" /tmp/fullchain.pem /tmp/privkey.pem
+
+          for d in $DOMAINS; do
+            python3 - "$d" > /tmp/cname.xml <<'EOF'
+          import sys
+          from xml.sax.saxutils import escape
+          cert = open('/tmp/fullchain.pem').read()
+          key = open('/tmp/privkey.pem').read()
+          print(f"""<?xml version="1.0" encoding="UTF-8"?>
+          <BucketCnameConfiguration><Cname><Domain>{sys.argv[1]}</Domain><CertificateConfiguration>
+          <Certificate>{escape(cert)}</Certificate><PrivateKey>{escape(key)}</PrivateKey><Force>true</Force>
+          </CertificateConfiguration></Cname></BucketCnameConfiguration>""")
+          EOF
+            ossutil --region "$OSS_REGION" api put-cname --bucket "$BUCKET" --cname-configuration file:///tmp/cname.xml
+          done
+          rm -f /tmp/privkey.pem /tmp/cname.xml
