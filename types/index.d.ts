@@ -98,6 +98,7 @@ declare module 'claude-code' {
       showAdd: boolean
       replyFor: string
       addKind: string
+      fresh: Record<string, number>
     }
   }
 }

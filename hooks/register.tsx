@@ -43,6 +43,7 @@ const crossNote = atom({ plugin: 'katheryne', key: 'crossNote' } as const, '')
 const showAdd = atom({ plugin: 'katheryne', key: 'showAdd' } as const, false)
 const addKind = atom({ plugin: 'katheryne', key: 'addKind' } as const, 'ask')
 const replyFor = atom({ plugin: 'katheryne', key: 'replyFor' } as const, '') // 正在写回复的那一条
+const fresh = atom({ plugin: 'katheryne', key: 'fresh' } as const, {} as Record<string, number>) // 新出现的条目：视图键 → 第一次见到的时间
 
 const PREFIX: Record<Kind, string> = { ask: 'C', decide: 'D', later: 'L' }
 const KIND_TITLE: Record<Kind, string> = { ask: '要问 / 回复', decide: '要你定', later: '到时点头' }
@@ -1020,6 +1021,157 @@ type View = {
   origin: { type: 'file'; key: string; mark?: FileMark } | { type: 'chat'; item: Item }
 }
 
+// 把记账文件事项和抽取事项组装成视图，按项目分组；面板和输入框上方横条共用
+export function assemble(a: {
+  fileList: FileData[]
+  list: Item[]
+  marks: Record<string, FileMark>
+  all: Record<string, SourceCfg>
+  known: ProjectInfo[]
+  withOff: boolean
+}) {
+  const { fileList, list, marks, all, known, withOff } = a
+  const isOn = (key: string) => cfgOf(all, key).mode !== 'off'
+  // ---- 组装视图，按项目分组 ----
+  const groups = new Map<string, View[]>()
+  const push = (key: string, v: View) => {
+    const g = groups.get(key) ?? []
+    g.push(v)
+    groups.set(key, g)
+  }
+  for (const f of fileList) {
+    if (cfgOf(all, f.key).mode === 'file') groups.set(f.key, groups.get(f.key) ?? [])
+    for (const it of f.items) {
+      const mark = marks[`${f.key}:${it.id}`]
+      const doneAt = it.doneAt ? Date.parse(it.doneAt) : NaN
+      push(f.key, {
+        key: `f-${f.project}-${it.id}`,
+        id: it.id,
+        kind: it.kind,
+        title: it.title,
+        who: it.who,
+        when: it.when,
+        background: it.background,
+        expect: it.expect,
+        options: it.options,
+        suggestion: it.suggestion,
+        why: it.why,
+        forward: it.forward,
+        links: (it.links ?? []).map(l => ({ url: l.url, label: l.label ?? linkLabel(l.url) })),
+        isOpen: it.status === 'open' && !mark,
+        closedText:
+          it.status === 'done'
+            ? it.doneNote
+            : mark
+              ? `${mark.note ?? `已标记${mark.action === 'done' ? '完成' : '忽略'}`}，等记账对话同步`
+              : undefined,
+        closedAt: it.status === 'done' ? (Number.isNaN(doneAt) ? 0 : doneAt) : (mark?.at ?? 0),
+        since: it.since,
+        origin: { type: 'file', key: f.key, mark },
+      })
+    }
+  }
+  for (const i of list) {
+    push(keyOfItem(i, known), {
+      key: `c-${i.id}`,
+      id: i.id,
+      kind: i.kind,
+      title: i.title,
+      who: i.who,
+      when: i.when,
+      background: i.background,
+      expect: i.expect,
+      options: i.options,
+      suggestion: i.suggestion,
+      why: i.why,
+      forward: i.forward,
+      links: (i.links ?? []).map(url => ({ url, label: linkLabel(url) })),
+      isOpen: i.status === 'open',
+      closedText: i.status === 'done' ? (i.closedNote ?? '已办完') : i.status === 'dismissed' ? '已忽略' : undefined,
+      closedAt: i.closedAt ?? 0,
+      since: i.createdAt,
+      origin: { type: 'chat', item: i },
+    })
+  }
+  const latest = (vs: View[]) => Math.max(0, ...vs.map(v => (v.origin.type === 'chat' ? v.origin.item.createdAt : 0)))
+  const allKeys = [...groups.keys()]
+  // 关掉的来源：抽出来的条目默认隐藏；手动加的不受来源开关影响
+  const isManual = (v: View) => v.origin.type === 'chat' && v.origin.item.manual === true
+  const hiddenCount = allKeys.filter(k => !isOn(k)).reduce((n, k) => n + (groups.get(k) ?? []).filter(v => v.isOpen && !isManual(v)).length, 0)
+  if (!withOff) for (const k of allKeys) if (!isOn(k)) groups.set(k, (groups.get(k) ?? []).filter(isManual))
+  const visibleKeys = allKeys.filter(k => withOff || isOn(k) || (groups.get(k) ?? []).length > 0)
+  const mode = (k: string) => cfgOf(all, k).mode
+  const order = visibleKeys.sort((a, b) => {
+    if ((mode(a) === 'file') !== (mode(b) === 'file')) return mode(a) === 'file' ? -1 : 1
+    if (isOn(a) !== isOn(b)) return isOn(a) ? -1 : 1
+    return latest(groups.get(b) ?? []) - latest(groups.get(a) ?? [])
+  })
+  const visibleOpen = order.flatMap(k => (groups.get(k) ?? []).filter(v => v.isOpen && (isOn(k) || isManual(v))))
+  return { groups, order, visibleOpen, hiddenCount, isOn, isManual }
+}
+
+const FRESH_FOR = DAY // 「新」标记最多留一天
+
+// 比对「见过的条目」：seen 为空表示第一次运行，只记下不提醒
+export function diffNew(seen: string[] | undefined, allKeys: string[], openKeys: string[]) {
+  if (seen === undefined) return { newKeys: [] as string[], seen: allKeys }
+  const known = new Set(seen)
+  return { newKeys: openKeys.filter(k => !known.has(k)), seen: allKeys }
+}
+
+// 「新」标记：过期或已经不在待处理里的拿掉
+export function pruneFresh(map: Record<string, number>, openKeys: string[], now: number) {
+  const open = new Set(openKeys)
+  const out: Record<string, number> = {}
+  for (const [k, t] of Object.entries(map)) if (open.has(k) && now - t < FRESH_FOR) out[k] = t
+  return out
+}
+
+const KIND_NAME: Record<Kind, string> = { ask: '要问', decide: '要定', later: '到时' }
+
+// 每次同步后：发现新的待处理条目就弹提示、记上「新」标记（kk 自己手动加的不算）
+async function noticeNew($: EngineInterface) {
+  const args = {
+    fileList: await read($, files),
+    list: await read($, items),
+    marks: await read($, fileMarks),
+    all: await read($, sources),
+    known: await read($, projects),
+  }
+  const everything = assemble({ ...args, withOff: true })
+  const allKeys = [...everything.groups.values()].flat().map(v => v.key)
+  const open = assemble({ ...args, withOff: false }).visibleOpen.filter(v => !(v.origin.type === 'chat' && v.origin.item.manual))
+  const raw = (await $.store.get('seenKeys')) as string[] | undefined
+  const { newKeys, seen } = diffNew(raw, allKeys, open.map(v => v.key))
+  const now = await $.clock.now()
+  if (JSON.stringify(seen) !== JSON.stringify(raw)) await $.store.set('seenKeys', seen)
+  const old = ((await $.store.get('fresh')) as Record<string, number> | undefined) ?? {}
+  const map = pruneFresh(old, open.map(v => v.key), now)
+  for (const k of newKeys) map[k] = now
+  if (JSON.stringify(map) !== JSON.stringify(old)) await $.store.set('fresh', map)
+  if (JSON.stringify(map) !== JSON.stringify(await read($, fresh))) await update($, fresh, () => map)
+  if (newKeys.length === 0) return
+  const added = open.filter(v => newKeys.includes(v.key))
+  const first = added[0]
+  if (!first) return
+  const src = first.origin
+  const who = src.type === 'file' ? (args.fileList.find(f => f.key === src.key)?.owner ?? '') : ''
+  $.ui.toast(
+    added.length === 1
+      ? `Katheryne 新事项（${KIND_NAME[first.kind]}）：${clip(first.title, 40)}${who ? `　来自${who}` : ''}`
+      : `Katheryne 新增 ${added.length} 条：${added.slice(0, 3).map(v => clip(v.title, 16)).join('、')}${added.length > 3 ? '…' : ''}`,
+  )
+}
+
+// 看过了：拿掉「新」标记（不给 keys = 全部）
+async function ackFresh($: EngineInterface, keys?: string[]) {
+  const old = ((await $.store.get('fresh')) as Record<string, number> | undefined) ?? {}
+  const map = keys ? Object.fromEntries(Object.entries(old).filter(([k]) => !keys.includes(k))) : {}
+  if (Object.keys(map).length === Object.keys(old).length) return
+  await $.store.set('fresh', map)
+  await update($, fresh, () => map)
+}
+
 function linkLabel(url: string) {
   try {
     return new URL(url).host
@@ -1069,6 +1221,8 @@ export const register: Register = on => {
     await update($, items, () => list)
     const marks = ((await $.store.get('fileMarks')) as Record<string, FileMark> | undefined) ?? {}
     await update($, fileMarks, () => marks)
+    const freshSaved = ((await $.store.get('fresh')) as Record<string, number> | undefined) ?? {}
+    await update($, fresh, () => freshSaved)
     const all = await loadSources($)
     await update($, sources, () => all)
     // 会话状态在重载插件后还在：只表示「正在进行」的临时状态一律清掉，免得卡在「正在整理…」或开着上一版的回复框
@@ -1082,6 +1236,7 @@ export const register: Register = on => {
       (async () => {
         await refreshProjects($, { light: true })
         await loadFiles($)
+        await noticeNew($)
       })(),
     )
 
@@ -1096,6 +1251,7 @@ export const register: Register = on => {
           const s = await loadSources($)
           if (JSON.stringify(s) !== JSON.stringify(await read($, sources))) await update($, sources, () => s)
           await loadFiles($)
+          await noticeNew($)
           await refreshStatus($)
         })(),
       )
@@ -1162,6 +1318,51 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // 输入框正上方的一行：面板关着也看得到在等你的事；有新事项时带上标题
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    // 每个挂了横条的插件各问一次，e.plugin 是被问的那个；测试挂载时不带它
+    const asked = (e as { plugin?: string }).plugin
+    if ((asked !== undefined && asked !== 'katheryne') || e.props.hasSurvey) return next(e)
+    const args = {
+      fileList: await read($, files),
+      list: await read($, items),
+      marks: await read($, fileMarks),
+      all: await read($, sources),
+      known: await read($, projects),
+    }
+    const { visibleOpen } = assemble({ ...args, withOff: false })
+    const freshMap = await read($, fresh)
+    const now = await $.clock.now()
+    const newOnes = visibleOpen.filter(v => freshMap[v.key] !== undefined && now - (freshMap[v.key] as number) < FRESH_FOR)
+    if (visibleOpen.length === 0) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const n = (k: Kind) => visibleOpen.filter(v => v.kind === k).length
+    const parts = [n('decide') && `要你定 ${n('decide')}`, n('ask') && `要问 ${n('ask')}`, n('later') && `到时 ${n('later')}`].filter(Boolean).join(' · ')
+    const oldest = Math.max(0, ...visibleOpen.map(v => daysWaiting(v.since, now)))
+    const width = Math.max(24, e.props.bodyColumns)
+    const head = `Katheryne  ${parts}`
+    const waitText = oldest > 0 ? `最久等 ${oldest} 天` : ''
+    const newText = newOnes.length === 0 ? '' : newOnes.length === 1 ? `新：${(newOnes[0] as View).title}` : `新 ${newOnes.length} 条：${(newOnes[0] as View).title} 等`
+    const room = width - cols(head) - cols(waitText) - 16
+    const open = () => $.ui.open({ id: PANE, title: 'Katheryne' })
+    return (
+      <Box flexDirection="row" columnGap={2}>
+        <Text dimColor>{head}</Text>
+        {waitText && (
+          <Text color={oldest >= 3 ? 'warning' : undefined} dimColor={oldest < 3}>
+            {waitText}
+          </Text>
+        )}
+        {newText && room > 6 && <Text color="success">{clipCols(newText, room)}</Text>}
+        <Box flexDirection="row" columnGap={1}>
+          <Text color={LINK}>›</Text>
+          <Button key="band-open" label="打开" onPress={open} />
+          {newOnes.length > 0 && <Button key="band-ack" label="知道了" onPress={() => ackFresh($)} />}
+        </Box>
+      </Box>
+    )
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Link, Markdown, Select, Input } = $.ui.resolve(e)
     const list = await read($, items)
@@ -1180,6 +1381,7 @@ export const register: Register = on => {
     const isAdding = await read($, showAdd)
     const kindToAdd = await read($, addKind)
     const replyingTo = await read($, replyFor)
+    const freshMap = await read($, fresh)
     const sessionId = await $.session.id()
     const root = await $.session.root()
     const now = await $.clock.now()
@@ -1190,86 +1392,8 @@ export const register: Register = on => {
       </Text>
     )
     const nameOf = (key: string) => known.find(p => p.key === key)?.name ?? (key.startsWith('name:') ? key.slice(5) : basename(key))
-    const isOn = (key: string) => {
-      const m = cfgOf(all, key).mode
-      return m !== 'off'
-    }
 
-    // ---- 组装视图，按项目分组 ----
-    const groups = new Map<string, View[]>()
-    const push = (key: string, v: View) => {
-      const g = groups.get(key) ?? []
-      g.push(v)
-      groups.set(key, g)
-    }
-    for (const f of fileList) {
-      if (cfgOf(all, f.key).mode === 'file') groups.set(f.key, groups.get(f.key) ?? [])
-      for (const it of f.items) {
-        const mark = marks[`${f.key}:${it.id}`]
-        const doneAt = it.doneAt ? Date.parse(it.doneAt) : NaN
-        push(f.key, {
-          key: `f-${f.project}-${it.id}`,
-          id: it.id,
-          kind: it.kind,
-          title: it.title,
-          who: it.who,
-          when: it.when,
-          background: it.background,
-          expect: it.expect,
-          options: it.options,
-          suggestion: it.suggestion,
-          why: it.why,
-          forward: it.forward,
-          links: (it.links ?? []).map(l => ({ url: l.url, label: l.label ?? linkLabel(l.url) })),
-          isOpen: it.status === 'open' && !mark,
-          closedText:
-            it.status === 'done'
-              ? it.doneNote
-              : mark
-                ? `${mark.note ?? `已标记${mark.action === 'done' ? '完成' : '忽略'}`}，等记账对话同步`
-                : undefined,
-          closedAt: it.status === 'done' ? (Number.isNaN(doneAt) ? 0 : doneAt) : (mark?.at ?? 0),
-          since: it.since,
-          origin: { type: 'file', key: f.key, mark },
-        })
-      }
-    }
-    for (const i of list) {
-      push(keyOfItem(i, known), {
-        key: `c-${i.id}`,
-        id: i.id,
-        kind: i.kind,
-        title: i.title,
-        who: i.who,
-        when: i.when,
-        background: i.background,
-        expect: i.expect,
-        options: i.options,
-        suggestion: i.suggestion,
-        why: i.why,
-        forward: i.forward,
-        links: (i.links ?? []).map(url => ({ url, label: linkLabel(url) })),
-        isOpen: i.status === 'open',
-        closedText: i.status === 'done' ? (i.closedNote ?? '已办完') : i.status === 'dismissed' ? '已忽略' : undefined,
-        closedAt: i.closedAt ?? 0,
-        since: i.createdAt,
-        origin: { type: 'chat', item: i },
-      })
-    }
-    const latest = (vs: View[]) => Math.max(0, ...vs.map(v => (v.origin.type === 'chat' ? v.origin.item.createdAt : 0)))
-    const allKeys = [...groups.keys()]
-    // 关掉的来源：抽出来的条目默认隐藏；手动加的不受来源开关影响
-    const isManual = (v: View) => v.origin.type === 'chat' && v.origin.item.manual === true
-    const hiddenCount = allKeys.filter(k => !isOn(k)).reduce((n, k) => n + (groups.get(k) ?? []).filter(v => v.isOpen && !isManual(v)).length, 0)
-    if (!withOff) for (const k of allKeys) if (!isOn(k)) groups.set(k, (groups.get(k) ?? []).filter(isManual))
-    const visibleKeys = allKeys.filter(k => withOff || isOn(k) || (groups.get(k) ?? []).length > 0)
-    const mode = (k: string) => cfgOf(all, k).mode
-    const order = visibleKeys.sort((a, b) => {
-      if ((mode(a) === 'file') !== (mode(b) === 'file')) return mode(a) === 'file' ? -1 : 1
-      if (isOn(a) !== isOn(b)) return isOn(a) ? -1 : 1
-      return latest(groups.get(b) ?? []) - latest(groups.get(a) ?? [])
-    })
-    const visibleOpen = order.flatMap(k => (groups.get(k) ?? []).filter(v => v.isOpen && (isOn(k) || isManual(v))))
+    const { groups, order, visibleOpen, hiddenCount, isOn, isManual } = assemble({ fileList, list, marks, all, known, withOff })
     const count = (vs: View[], k: Kind) => vs.filter(v => v.kind === k).length
 
     if (e.props.placement === 'widget') {
@@ -1284,7 +1408,10 @@ export const register: Register = on => {
     }
 
     const flip = (ids: string[], key: string) => (ids.includes(key) ? ids.filter(x => x !== key) : [...ids, key])
-    const toggleDetail = (key: string) => update($, collapsedItems, ids => flip(ids, key))
+    const toggleDetail = async (key: string) => {
+      await ackFresh($, [key])
+      await update($, collapsedItems, ids => flip(ids, key))
+    }
     const toggleFwd = (key: string) => update($, fwdOpen, ids => flip(ids, key))
 
     // ---- 默认排版：照待办文档的样子，不用边框；标签次要色、正文主色；条内小间距、条间大间距 ----
@@ -1442,7 +1569,8 @@ export const register: Register = on => {
       // 要问的事：挂了一天以上就在编号旁写「已等 N 天」，三天起用黄色
       const waited = v.isOpen && v.kind === 'ask' ? daysWaiting(v.since, now) : 0
       const waitText = waited > 0 ? `已等 ${waited} 天` : ''
-      const idCols = cols(v.id) + 2 + (waitText ? cols(waitText) + 1 : 0)
+      const isFresh = v.isOpen && freshMap[v.key] !== undefined && now - (freshMap[v.key] as number) < FRESH_FOR
+      const idCols = cols(v.id) + 2 + (waitText ? cols(waitText) + 1 : 0) + (isFresh ? 3 : 0)
       const arrow = isOpenDetail ? ' ▾' : ' ▸'
       const titleRoom = width - idCols - 2
       const isClipped = cols(`${n}. ${v.title}`) > titleRoom
@@ -1451,7 +1579,8 @@ export const register: Register = on => {
         <Box key={`it-${v.key}`} flexDirection="column" marginTop={GAP_ITEM} rowGap={GAP_IN}>
           <Box flexDirection="row" columnGap={1}>
             <Box flexGrow={1} flexShrink={1}>
-              <Box flexDirection="row">
+              <Box flexDirection="row" columnGap={isFresh ? 1 : 0}>
+                {isFresh && <Text color="success">新</Text>}
                 <Button key={`open-${v.key}`} plain onPress={() => toggleDetail(v.key)}>
                   <Text bold>{clipCols(`${n}. ${v.title}`, titleRoom)}</Text>
                 </Button>
