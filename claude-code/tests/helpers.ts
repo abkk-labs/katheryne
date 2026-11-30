@@ -6,9 +6,9 @@ export const HOME = '/home/user'
 export const PROJECTS = `${HOME}/.claude/projects`
 // 例子：项目 acme 用一个外部记账文件
 export const LEDGER_PROJECT = '/home/user/work/acme'
-export const LEDGER_JSON = `${HOME}/.claude/katheryne/acme.json`
-export const LEDGER_EVENTS = `${HOME}/.claude/katheryne/acme-events.jsonl`
-export const LEDGER_SOURCES = { [LEDGER_PROJECT]: { mode: 'file', file: '.claude/katheryne/acme.json' } }
+export const LEDGER_JSON = `${HOME}/.katheryne/acme.json`
+export const LEDGER_EVENTS = `${HOME}/.katheryne/acme-events.jsonl`
+export const LEDGER_SOURCES = { [LEDGER_PROJECT]: { mode: 'file', file: '.katheryne/acme.json' } }
 
 export const PANE = {
   plugin: 'katheryne',

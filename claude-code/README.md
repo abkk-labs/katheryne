@@ -63,11 +63,11 @@ Katheryne 用模型（默认 Haiku，可用 `/katheryne model` 换）读这个�
 /katheryne-source <项目名> file ~/path/to/todo.json
 ```
 
-不写路径时，默认用 `~/.claude/katheryne/<项目名>.json`。
+不写路径时，默认用 `~/.katheryne/<项目名>.json`。
 
 ## 记账文件和事件文件
 
-格式和规则见 [`../spec/README.md`](../spec/README.md)，所有版本共用。不写路径时，记账文件默认是 `~/.claude/katheryne/<项目名>.json`，事件文件在它旁边：`<文件名>-events.jsonl`。
+格式和规则见 [`../spec/README.md`](../spec/README.md)，所有版本共用。不写路径时，记账文件默认是 `~/.katheryne/<项目名>.json`，事件文件在它旁边：`<文件名>-events.jsonl`。
 
 ## 命令
 

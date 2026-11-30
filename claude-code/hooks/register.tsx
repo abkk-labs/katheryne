@@ -76,7 +76,7 @@ function cfgOf(all: Record<string, SourceCfg>, key: string): SourceCfg {
 
 function defaultFile(key: string) {
   const slug = basename(key).toLowerCase().replace(/[^a-z0-9一-龥]+/g, '-').replace(/^-|-$/g, '') || 'project'
-  return `.claude/katheryne/${slug}.json`
+  return `.katheryne/${slug}.json` // 公共位置，不放在宿主自己的目录里（spec 第 0 节）
 }
 
 async function home($: EngineInterface) {
