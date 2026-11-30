@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Katheryne",
+    "description": "Lists the things only you can handle beside the conversation: questions, decisions, and later check-ins. Reads the ledger read-only and appends events.",
+    "detail": "docs/DETAIL.md"
+  }
+}
