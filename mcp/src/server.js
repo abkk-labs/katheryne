@@ -4,6 +4,8 @@
  */
 
 import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -11,13 +13,16 @@ import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@model
 import { z } from 'zod'
 
 import { formatNewNotice } from './core.js'
+import { ExtractLedger, Extractor, extractPathOf } from './extract.js'
 import { KatheryneHost, messageOf } from './host.js'
-import { defaultStateDir } from './io.js'
+import { defaultStateDir, expandHome } from './io.js'
 import { summarize } from './summary.js'
 import PANEL_HTML from '../dist/panel.html'
 
 export const PANEL_URI = 'ui://katheryne/panel.html'
 const POLL_MS = 15_000
+const CROSS_SCAN_MS = 5 * 60_000
+export const EXTRACT_COST_NOTICE = '打开后会用模型读这个项目的对话，花少量额度'
 
 const ACTIONS = ['done', 'dismiss', 'adopt', 'undo', 'ack', 'ackAll']
 
@@ -28,14 +33,14 @@ function textResult(text, structuredContent) {
 }
 
 function resultText(result) {
-  if (!result.ok) return `没办成：${result.error}`
+  if (!result.ok) {
+    const parts = [`没办成：${result.error}`]
+    if (result.copy && result.replyMessage) parts.push(`请把这段话转给${result.owner}：${result.replyMessage}`)
+    return parts.join('\n')
+  }
   const parts = [result.message].filter(Boolean)
   if (result.warning) parts.push(result.warning)
-  if (result.replyMessage !== undefined) {
-    parts.push(result.sent
-      ? `已发给${result.owner}：${result.replyMessage}`
-      : `没能直接发给${result.owner}（${result.reason}）。请把这段话转给对方：${result.replyMessage}`)
-  }
+  if (result.reason && result.sent === false && result.event?.action === 'reply') parts.push(`（没能直接发过去：${result.reason}）`)
   return parts.join('\n')
 }
 
@@ -74,19 +79,61 @@ export function copyMac(text) {
  * @param {Record<string, unknown>} [options.resourceUiMeta] 加到界面资源 _meta.ui 上的宿主专有字段
  * @param {string} [options.instructions] 宿主专有的补充说明
  * @param {ConstructorParameters<typeof KatheryneHost>[0]['sendToOwner']} [options.sendToOwner]
+ * @param {{ data: object, model: object }} [options.extract] 自动抽取：读宿主对话、调模型（见 extract.js 的 Extractor）
  */
 export function createKatheryne(options) {
+  const stateDir = options.stateDir ?? defaultStateDir(options.hostId)
+  const ledgerDir = options.ledgerDir ? expandHome(options.ledgerDir) : join(homedir(), '.katheryne')
+
+  let extractLedger
+  let extractor
+  if (options.extract) {
+    extractLedger = new ExtractLedger({
+      path: extractPathOf(ledgerDir, options.hostId),
+      owner: `${options.hostName} 自动抽取`,
+      stateDir,
+      clock: options.clock,
+    })
+    extractor = new Extractor({ stateDir, ledger: extractLedger, data: options.extract.data, model: options.extract.model, clock: options.clock })
+  }
+
   const host = new KatheryneHost({
-    stateDir: options.stateDir ?? defaultStateDir(options.hostId),
+    stateDir,
     ledgerPath: options.ledgerPath,
-    ledgerDir: options.ledgerDir,
+    ledgerDir,
     mePath: options.mePath,
     clock: options.clock,
     sendToOwner: options.sendToOwner,
+    extractLedger,
+    draft: extractor ? id => extractor.draftForward(id) : undefined,
   })
 
   function panelPayload(extra = {}) {
-    return { host: options.hostId, hostName: options.hostName, view: host.view, ...extra }
+    return { host: options.hostId, hostName: options.hostName, extractAvailable: Boolean(extractor), view: host.view, ...extra }
+  }
+
+  /** 抽取的开关和最近一次结果，给界面列项目用。 */
+  async function extractStatus() {
+    const settings = await extractor.settings.load()
+    let projects = []
+    let error
+    try {
+      projects = await extractor.data.listProjects()
+    } catch (cause) {
+      error = `读不到 ${options.hostName} 的对话记录：${messageOf(cause)}`
+    }
+    const enabled = new Set(Object.entries(settings.projects).filter(([, value]) => value?.enabled).map(([cwd]) => cwd))
+    for (const cwd of enabled) if (!projects.some(project => project.cwd === cwd)) projects.unshift({ cwd, threads: 0, updatedAtMs: 0 })
+    return {
+      notice: EXTRACT_COST_NOTICE,
+      ledgerPath: extractLedger.path,
+      model: settings.model,
+      defaultModel: await extractor.model.defaultModel(),
+      lastRun: settings.lastRun,
+      lastCross: settings.lastCross,
+      error,
+      projects: projects.map(project => ({ ...project, enabled: enabled.has(project.cwd) })),
+    }
   }
 
   function buildServer(instructions) {
@@ -151,8 +198,8 @@ export function createKatheryne(options) {
         title: '处理一条 Katheryne 事项',
         description: [
           '对一条事项做动作。只在用户明确说了要这样做时调用。',
-          'done=完成，dismiss=忽略，adopt=采纳建议（只对有建议的「要你定」），undo=撤销本界面做的完成/忽略，ack=标为看过，ackAll=全部标为看过（不用 id）。',
-          '别人的记账文件只会在旁边的 events 文件追加一行，由维护方同步；用户自己手动加的（source=me）直接改 me.json。',
+          'done=完成，dismiss=忽略，adopt=采纳建议（只对有建议的「要你定」），undo=撤销，ack=标为看过，ackAll=全部标为看过（不用 id）。',
+          '别人的记账文件只会在旁边的 events 文件追加一行，由维护方同步；用户自己手动加的（source=me）和自动抽取的那份直接改文件。',
           '编号在多份清单里重复时要带 source（见 katheryne_show 结果里的 source=）。',
         ].join('\n'),
         inputSchema: {
@@ -188,7 +235,7 @@ export function createKatheryne(options) {
       'katheryne_reply',
       {
         title: '回复 Katheryne 事项的维护方',
-        description: '把用户对某一条的回复发给这份记账文件的维护方。宿主能发就直接发；发不出去会返回原文，请交给用户转发。手动加的事没有回复。',
+        description: '把用户对某一条的回复交给这份记账文件的维护方：先写进旁边的 events 文件（写进去就算送到，维护方下次同步会看到），能直接发给维护方的会话时再发一份。回复不改这一条的状态。手动加的和自动抽取的没有回复。text 是用户的原话。',
         inputSchema: {
           id: z.string(),
           text: z.string().min(1),
@@ -197,9 +244,70 @@ export function createKatheryne(options) {
       },
       async ({ id, text, source }) => {
         const result = await host.reply(source, id, text)
-        return textResult(resultText(result), panelPayload({ result }))
+        return textResult(resultText(result), panelPayload({ result: { ...result, view: undefined } }))
       },
     )
+
+    if (extractor) {
+      server.registerTool(
+        'katheryne_draft',
+        {
+          title: '起草转发文字',
+          description: '给自动抽取出来、还没有转发原文的「要问」，用模型起草一段可以直接发给对方的消息，写进这一条的转发原文。会花少量额度；只在用户要求时调用。',
+          inputSchema: { id: z.string(), source: z.string().optional() },
+        },
+        async ({ id, source }) => {
+          const result = await host.draft(source ?? extractLedger.path, id)
+          return textResult(result.ok ? `${result.message}\n${result.forward}` : `没办成：${result.error}`, panelPayload({ result: { ...result, view: undefined } }))
+        },
+      )
+
+      registerAppTool(
+        server,
+        'katheryne_extract',
+        {
+          title: 'Katheryne 自动抽取',
+          description: [
+            `自动抽取：用模型读本机 ${options.hostName} 的对话，把要用户本人出面的事写进 ${extractLedger.path}。默认关闭，按项目（工作目录）逐个打开；${EXTRACT_COST_NOTICE}。`,
+            'action：status=列出项目和开关；enable / disable=打开或关闭一个项目（cwd 必填）；model=换模型（model 留空恢复默认）；run=立刻整理一遍打开的项目。',
+            '只在用户明确要求时打开项目，并告诉用户会花额度。',
+          ].join('\n'),
+          inputSchema: {
+            action: z.enum(['status', 'enable', 'disable', 'model', 'run']),
+            cwd: z.string().optional(),
+            model: z.string().optional(),
+          },
+          _meta: { ui: { resourceUri: PANEL_URI, visibility: ['model', 'app'] } },
+        },
+        async ({ action, cwd, model }) => {
+          try {
+            let message = ''
+            if (action === 'enable' || action === 'disable') {
+              if (!cwd) return textResult('没办成：缺项目目录 cwd')
+              await extractor.setProject(cwd, action === 'enable')
+              message = action === 'enable' ? `已打开 ${cwd} 的自动抽取（${EXTRACT_COST_NOTICE}）` : `已关闭 ${cwd} 的自动抽取`
+            } else if (action === 'model') {
+              await extractor.setModel(model)
+              message = model ? `自动抽取改用 ${model}` : '自动抽取恢复默认模型'
+            } else if (action === 'run') {
+              const result = await extractor.crossScan()
+              await host.refresh()
+              message = result.skipped
+                ? `这次没整理：${result.skipped}`
+                : `整理了 ${result.threads} 个对话，新增 ${result.added} 项，挪进已办完 ${result.closed} 项${result.errors.length ? `；出错：${result.errors[0]}` : ''}`
+            }
+            const status = await extractStatus()
+            const text = message || [
+              `自动抽取：${status.projects.filter(project => project.enabled).map(project => project.cwd).join('、') || '没有打开的项目'}`,
+              `模型：${status.model ?? `${status.defaultModel}（默认）`}`,
+            ].join('\n')
+            return textResult(text, panelPayload({ extract: status, result: { ok: true, message } }))
+          } catch (error) {
+            return { ...textResult(`没办成：${messageOf(error)}`), isError: true }
+          }
+        },
+      )
+    }
 
     registerAppTool(
       server,
@@ -235,6 +343,20 @@ export function createKatheryne(options) {
     }
   }
 
+  /** 同一项目里别的对话：大约每 5 分钟整理一次。多个进程之间靠锁和 lastCross 只让一个去跑。 */
+  async function crossScan() {
+    if (!extractor) return
+    try {
+      const settings = await extractor.settings.load()
+      if (!Object.values(settings.projects).some(project => project?.enabled)) return
+      if (Date.now() - settings.lastCross < CROSS_SCAN_MS - 10_000) return
+      await extractor.crossScan()
+      await poll()
+    } catch {
+      // 下一轮再试；结果记在 lastRun 里，界面能看到。
+    }
+  }
+
   async function start() {
     await poll()
     const lines = [
@@ -247,9 +369,13 @@ export function createKatheryne(options) {
     const server = buildServer(lines.join('\n'))
     const timer = setInterval(() => { void poll() }, POLL_MS)
     timer.unref?.()
+    if (extractor) {
+      const scanTimer = setInterval(() => { void crossScan() }, 60_000)
+      scanTimer.unref?.()
+    }
     await server.connect(new StdioServerTransport())
     return server
   }
 
-  return { host, buildServer, start, summarize }
+  return { host, extractor, buildServer, start, summarize }
 }

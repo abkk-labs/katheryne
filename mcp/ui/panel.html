@@ -79,6 +79,15 @@
   }
   .toast.show { opacity: .92; }
   .empty { color: var(--muted); margin-top: 12px; }
+  .extract { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .extract h3 { margin-top: 0; }
+  .extract .note, .project-row .note { color: var(--muted); font-size: 12px; }
+  .projects { margin-top: 6px; max-height: 220px; overflow: auto; }
+  .project-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+  .project-row .project { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .project-row.on .project { color: var(--accent); font-weight: 600; }
+  .project-row .ctl { flex: none; }
+  .warn-text { color: var(--warn); font-size: 12px; }
 </style>
 </head>
 <body>

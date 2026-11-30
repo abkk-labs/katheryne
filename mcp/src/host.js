@@ -3,7 +3,8 @@
  *
  * - 读多份记账文件（只读），按文件分组；
  * - 总是读 ~/.katheryne/me.json；这一份由界面代用户直接改；
- * - 别人的记账文件只往旁边的事件文件追加一行；me.json 不写事件；
+ * - 别人的记账文件只往旁边的事件文件追加一行（完成、忽略、撤销、采纳建议、回复）；me.json 不写事件；
+ * - 自动抽取的那份（extract-<宿主>.json）由插件自己维护：动作直接改文件，别的宿主写来的事件也应用回文件；
  * - 本地状态按宿主分目录存，不写进记账文件。
  *
  * 一个宿主可能同时开着好几个 server 进程（Codex 每个对话一个），
@@ -45,6 +46,11 @@ import {
 
 const ME_UNREADABLE = '~/.katheryne/me.json 现在读不懂，这次没改，免得覆盖掉已有的条目；稍后再试'
 const NOTIFIED_KEEP = 2 * 24 * 60 * 60 * 1000
+const REPLY_MAX = 2000
+
+function ownerOf(source) {
+  return source.owner || source.name || '记账对话'
+}
 
 export function messageOf(error) {
   const text = error instanceof Error ? error.message : String(error)
@@ -75,11 +81,12 @@ export function normalizeLedgerPaths(raw, mePath) {
   return paths.length > 0 ? paths : undefined
 }
 
-function createLedgerSource(path, stateDir) {
+function createLedgerSource(path, stateDir, self = false) {
   return {
     key: path,
     path,
     manual: false,
+    self,
     statePath: statePathOf(path, stateDir),
     state: normalizeState(undefined),
     savedStateJson: '',
@@ -151,6 +158,8 @@ export class KatheryneHost {
    * @param {string} [options.mePath] 默认 ~/.katheryne/me.json
    * @param {() => number} [options.clock]
    * @param {(source: {owner?: string, ownerSession?: string}, message: string) => Promise<{sent: boolean, reason?: string}>} [options.sendToOwner]
+   * @param {import('./extract.js').ExtractLedger} [options.extractLedger] 插件自己维护的抽取文件
+   * @param {(id: string) => Promise<{ok: boolean, error?: string, message?: string}>} [options.draft] 起草转发
    */
   constructor(options) {
     this.stateDir = options.stateDir
@@ -159,7 +168,10 @@ export class KatheryneHost {
     this.configuredPaths = normalizeLedgerPaths(options.ledgerPath, this.mePath)
     this.now = typeof options.clock === 'function' ? options.clock : () => Date.now()
     this.sendToOwnerImpl = options.sendToOwner
-    this.ledgerSources = (this.configuredPaths ?? []).map(path => createLedgerSource(path, this.stateDir))
+    this.extractLedger = options.extractLedger
+    this.extractPath = options.extractLedger ? resolve(options.extractLedger.path) : undefined
+    this.draftImpl = options.draft
+    this.ledgerSources = (this.configuredPaths ?? []).map(path => this.newSource(path))
     this.meSource = createMeSource(this.mePath)
     this.lock = Promise.resolve()
     this.view = mergeSourceViews([], { configured: true })
@@ -171,6 +183,10 @@ export class KatheryneHost {
 
   get autoDiscover() {
     return this.configuredPaths === undefined
+  }
+
+  newSource(path) {
+    return createLedgerSource(path, this.stateDir, path === this.extractPath)
   }
 
   /** 串行执行，避免定时刷新和用户点击同时改状态。 */
@@ -211,6 +227,7 @@ export class KatheryneHost {
   async refreshNow() {
     const now = this.now()
     if (this.autoDiscover) await this.syncDiscovered()
+    else await this.syncExtractSource()
     for (const source of this.ledgerSources) {
       await this.refreshLedgerSource(source, now)
     }
@@ -223,9 +240,36 @@ export class KatheryneHost {
         ? undefined
         : `还没有记账文件。让维护方把记账文件写到 ${this.ledgerDir}/<名字>.json，或者在配置里填路径；手动添加的事项照常显示`,
     })
+    this.decorate(view)
     view.now = now
     this.view = view
     return view
+  }
+
+  /**
+   * 按来源补上每条能做的事：别人的记账文件都能「回复」（spec 第 3 节），
+   * 手动那份没有；抽取那份没有回复，「要问」没有转发原文时能「起草转发」（spec 第 8 节）。
+   */
+  decorate(view) {
+    const selfKeys = new Set(this.ledgerSources.filter(source => source.self).map(source => source.key))
+    const mark = item => {
+      const self = selfKeys.has(item.sourceKey)
+      item.selfMaintained = self
+      item.canReply = !item.manual && !self
+      item.canDraft = self && item.isOpen && item.kind === 'ask' && !item.forward && Boolean(this.draftImpl)
+      // 插件自己维护的那份：办完的条目直接改了文件，撤销也直接改回来。
+      item.canUndo = item.syncPending || ((item.manual || self) && item.status === 'done')
+    }
+    // 分组里的条目和 view.items 是同一批对象
+    view.items.forEach(mark)
+    for (const group of view.groups) group.selfMaintained = selfKeys.has(group.key)
+  }
+
+  /** 配置了记账文件时，抽取那份也照样显示（写出来以后）。 */
+  async syncExtractSource() {
+    if (!this.extractPath || this.ledgerSources.some(source => source.path === this.extractPath)) return
+    const read = await this.extractLedger.read()
+    if (read.status !== 'missing') this.ledgerSources.push(this.newSource(this.extractPath))
   }
 
   /** 自动发现：新出现的加进来；已经认识的只要还在就保留（正在写也不丢）。 */
@@ -239,7 +283,7 @@ export class KatheryneHost {
     const known = new Map(this.ledgerSources.map(source => [source.path, source]))
     const next = []
     for (const path of found) {
-      next.push(known.get(path) ?? createLedgerSource(path, this.stateDir))
+      next.push(known.get(path) ?? this.newSource(path))
       known.delete(path)
     }
     for (const source of known.values()) {
@@ -251,6 +295,10 @@ export class KatheryneHost {
 
   async refreshLedgerSource(source, now) {
     await this.loadState(source)
+    if (source.self) {
+      const consumed = await this.extractLedger.consumeEvents().catch(error => ({ error: messageOf(error) }))
+      source.stateWarning = consumed.error ? `别的宿主点的完成等还没应用：${consumed.error}` : undefined
+    }
 
     const previous = source.lastGood
     let parsed
@@ -440,6 +488,8 @@ export class KatheryneHost {
         return { ok: true, view: this.view }
       }
 
+      if (source.self) return this.selfAction(source, id, action)
+
       if (!source.lastGood) {
         return { ok: false, error: source.error?.message ?? '记账文件还没读到', view: this.view }
       }
@@ -465,21 +515,49 @@ export class KatheryneHost {
         warning = `本地状态没保存，重开可能又会看到这一条（${messageOf(error)}）`
       }
 
+      // 采纳建议：事件已经写了，维护方会读到；有 ownerSession 再直接发一份让它马上看到（spec 第 3 节）。
       const item = source.lastGood.items.find(candidate => candidate.id === id)
       let delivery
-      if (action === 'adopt' && item) {
+      if (action === 'adopt' && item && source.ownerSession) {
         delivery = await this.deliver(source, adoptText(item))
       }
 
       await this.refreshNow()
 
+      const owner = ownerOf(source)
       let message = ''
-      if (action === 'done') message = `${id} 已标记完成，等${source.owner || '记账对话'}同步`
-      else if (action === 'dismiss') message = `${id} 已忽略，等${source.owner || '记账对话'}同步`
-      else if (action === 'adopt') message = `${id} 已按建议办完`
+      if (action === 'done') message = `${id} 已标记完成，等${owner}同步`
+      else if (action === 'dismiss') message = `${id} 已忽略，等${owner}同步`
+      else if (action === 'adopt') message = delivery?.sent ? `${id} 已按建议办完，已发给${owner}` : `${id} 已按建议办完，${owner}下次同步时会看到`
       else if (action === 'undo') message = `已撤销 ${id}`
 
       return { ok: true, view: this.view, event: plan.event, message, warning, ...delivery }
+    })
+  }
+
+  /** 插件自己维护的抽取那份：直接改文件，不写事件（spec 第 8 节）。 */
+  async selfAction(source, id, action) {
+    const result = await this.extractLedger.mark(id, action)
+    if (!result.ok) return { ok: false, error: result.error, view: this.view }
+    await this.refreshNow()
+    let message = ''
+    if (action === 'done') message = `${id} 已完成`
+    else if (action === 'dismiss') message = `${id} 已忽略`
+    else if (action === 'adopt') message = `${id} 已按建议办完`
+    else if (action === 'undo') message = `已撤销 ${id}`
+    return { ok: true, view: this.view, message }
+  }
+
+  /** 起草转发：只给抽取那份里没有转发原文的「要问」。 */
+  async draft(sourceKey, id) {
+    return this.runExclusive(async () => {
+      await this.refreshNow()
+      const found = this.findSource(sourceKey, id)
+      if (found.error) return { ok: false, error: found.error }
+      if (!found.source.self || !this.draftImpl) return { ok: false, error: '只有自动抽取的「要问」能起草转发' }
+      const result = await this.draftImpl(id)
+      await this.refreshNow()
+      return { ...result, view: this.view }
     })
   }
 
@@ -532,6 +610,11 @@ export class KatheryneHost {
     })
   }
 
+  /**
+   * 回复（spec 第 2、3 节）：先在事件文件追加一行 reply，写进去就算送到；
+   * 有 ownerSession 再直接发一份。事件写失败时带回原文，由界面复制、输入框不清空。
+   * 回复不改这一条的状态。
+   */
   async reply(sourceKey, id, text) {
     return this.runExclusive(async () => {
       await this.refreshNow()
@@ -539,28 +622,46 @@ export class KatheryneHost {
       if (found.error) return { ok: false, error: found.error }
       const source = found.source
       if (source.manual) return { ok: false, error: '手动加的事没有回复' }
+      if (source.self) return { ok: false, error: '自动抽取的事没有回复；「要问」可以起草转发' }
       const item = source.lastGood?.items.find(candidate => candidate.id === id)
       if (!item) return { ok: false, error: '找不到这一条' }
-      const body = typeof text === 'string' ? text.trim() : ''
+      const body = Array.from(typeof text === 'string' ? text.trim() : '').slice(0, REPLY_MAX).join('')
       if (!body) return { ok: false, error: '回复内容是空的' }
-      return { ok: true, ...(await this.deliver(source, replyText(item, body))) }
+
+      const owner = ownerOf(source)
+      const replyMessage = replyText(item, body)
+      const event = { id, action: 'reply', at: new Date(this.now()).toISOString(), note: body }
+      try {
+        await appendEventLine(eventsPathOf(source.path), event)
+      } catch (error) {
+        return {
+          ok: false,
+          copy: true,
+          replyMessage,
+          owner,
+          error: `没写进记账文件，已复制，去${owner}那里粘贴（${messageOf(error)}）`,
+        }
+      }
+
+      const delivery = source.ownerSession ? await this.deliver(source, replyMessage) : { sent: false }
+      return {
+        ok: true,
+        event,
+        owner,
+        sent: delivery.sent === true,
+        reason: delivery.reason,
+        message: delivery.sent ? `已发给${owner}` : `已记下，${owner}下次同步时会看到`,
+      }
     })
   }
 
-  /** 发给维护方；发不出去时带回原文，由界面复制到剪贴板。 */
+  /** 直接发给维护方的会话。发不出去不用复制：事件已经写了（spec 第 3 节）。 */
   async deliver(source, message) {
-    const owner = source.owner || source.name
-    if (!source.ownerSession) {
-      return { sent: false, reason: '记账文件里没写 ownerSession', replyMessage: message, owner }
-    }
-    if (!this.sendToOwnerImpl) {
-      return { sent: false, reason: '这个宿主不能给别的会话发消息', replyMessage: message, owner }
-    }
+    if (!this.sendToOwnerImpl) return { sent: false, reason: '这个宿主不能给别的会话发消息' }
     try {
-      const result = await this.sendToOwnerImpl(source, message)
-      return { ...result, replyMessage: message, owner }
+      return await this.sendToOwnerImpl(source, message)
     } catch (error) {
-      return { sent: false, reason: messageOf(error), replyMessage: message, owner }
+      return { sent: false, reason: messageOf(error) }
     }
   }
 

@@ -1,20 +1,16 @@
 // Katheryne · Codex 版：插件里 MCP server 的入口。
 
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
 
 import { createKatheryne } from '../../mcp/src/server.js'
+import { cheapestModel, codexBinary, createCodexData, runCodexModel } from './codex-data.js'
+
+export const VERSION = '0.2.0'
 
 const env = process.env
-const APP_CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-function codexBinary() {
-  if (env.KATHERYNE_CODEX_BIN) return env.KATHERYNE_CODEX_BIN
-  if (env.CODEX_CLI_PATH && existsSync(env.CODEX_CLI_PATH)) return env.CODEX_CLI_PATH
-  if (existsSync(APP_CODEX)) return APP_CODEX
-  return 'codex'
-}
+// 自动抽取自己跑的 codex exec 里不再抽取、不发通知（正常不会加载插件，这里再挡一层）。
+const nested = env.KATHERYNE_NESTED === '1'
 
 /** ownerSession 是 Codex 的会话 UUID 时，用 `codex queue` 把消息排进那个会话。 */
 async function sendToOwner(source, message) {
@@ -24,7 +20,7 @@ async function sendToOwner(source, message) {
   }
   return new Promise(resolve => {
     execFile(
-      codexBinary(),
+      codexBinary(env),
       ['queue', '--thread', thread, '--message', message, '--resume'],
       { timeout: 30_000 },
       (error, _stdout, stderr) => {
@@ -38,11 +34,18 @@ async function sendToOwner(source, message) {
 const katheryne = createKatheryne({
   hostId: 'codex',
   hostName: 'Codex',
-  version: '0.1.0',
+  version: VERSION,
   ledgerPath: env.KATHERYNE_LEDGERS,
-  notify: env.KATHERYNE_NOTIFY !== 'false',
+  notify: !nested && env.KATHERYNE_NOTIFY !== 'false',
   toolMeta: { 'openai/ui': { entrypoints: [{ type: 'thread' }, { type: 'global' }] } },
   sendToOwner,
+  extract: nested ? undefined : {
+    data: createCodexData(env),
+    model: {
+      run: (prompt, options) => runCodexModel(prompt, { ...options, env }),
+      defaultModel: async () => cheapestModel(env),
+    },
+  },
 })
 
 await katheryne.start()
