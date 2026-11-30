@@ -14,3 +14,5 @@
 - 规则只在 `spec/` 改；各版本只改自己的文件夹。
 - 每个版本用 `spec/fixtures/` 验收。
 - 根目录的 `.claude-plugin/marketplace.json` 是给 Claude Code 本机安装用的，指向 `claude-code/`。
+
+许可证：MIT，见 [LICENSE](LICENSE)。
