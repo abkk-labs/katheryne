@@ -12,7 +12,7 @@
 | `codex/` | Codex 桌面 App 插件：对话侧面板 / 左侧栏的清单、hooks、skill | 预览（0.1.0） |
 | `mcp/` | Claude 桌面版和 Codex 版共用的 MCP server 和界面 | 两个版本的源码 |
 | `deepseek/` | DeepSeek Harness 版 | 可用（预览，适配 dsh 0.2.2-rc.5），由 dsh 里的 AI 实现 |
-| `site/` | 引导页（介绍、版本入口、安装教程） | 发布在 claude.ai/artifact/Wi6PYfNjXp7UTX4Z8t2wb1 |
+| `site/` | 引导页（介绍、版本入口、安装教程） | 发布在 https://katheryne.pages.dev（Cloudflare Pages，更新见 wrangler.jsonc） |
 
 规矩：
 - 规则只在 `spec/` 改；各版本只改自己的文件夹。`claude-desktop/` 和 `codex/` 共用 `mcp/`，改 `mcp/` 时两个版本都要过测试。
