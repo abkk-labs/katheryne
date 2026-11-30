@@ -1,0 +1,13 @@
+{
+  "updatedAt": "2027-01-15T08:10:00Z",
+  "owner": "记账对话",
+  "items": [
+    { "id": "Q-3", "kind": "ask", "title": "找设计：确认首页配色", "who": "设计", "since": "2027-01-11T07:59:00Z", "status": "open" },
+    { "id": "Q-6", "kind": "ask", "title": "前天的一问", "createdAt": "2027-01-13T07:59:00Z", "status": "open" },
+    { "id": "D-1", "kind": "decide", "title": "下周发版要不要延期", "options": "延期 / 照常", "suggestion": "照常，问题不大", "status": "open" },
+    { "id": "D-2", "kind": "decide", "title": "换不换供应商", "status": "open" },
+    { "id": "L-4", "kind": "later", "title": "删除旧测试环境", "when": "12-03 之后", "why": "不可逆", "status": "open" },
+    { "id": "Q-9", "kind": "ask", "title": "已经办完的一项", "status": "done", "doneAt": "2027-01-15T07:00:00Z", "doneNote": "已回复" },
+    { "id": "Q-10", "kind": "ask", "title": "发给运营的补推通知", "status": "open" }
+  ]
+}

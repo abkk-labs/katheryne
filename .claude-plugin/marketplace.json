@@ -1,5 +1,12 @@
 {
   "name": "local-mods",
-  "owner": { "name": "local" },
-  "plugins": [{ "name": "katheryne", "source": "./" }]
+  "owner": {
+    "name": "local"
+  },
+  "plugins": [
+    {
+      "name": "katheryne",
+      "source": "./claude-code"
+    }
+  ]
 }

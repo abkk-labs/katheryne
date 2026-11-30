@@ -1,0 +1,32 @@
+{
+  "now": "2027-01-15T08:00:00Z",
+  "steps": [
+    {
+      "read": "ledger-1.json",
+      "firstRun": true,
+      "open": { "ask": ["Q-3", "Q-6"], "decide": ["D-1", "D-2"], "later": ["L-4"] },
+      "done": ["Q-9"],
+      "ignored": ["X-1", "X-2"],
+      "waitingDays": { "Q-3": 4, "Q-6": 2 },
+      "waitingWarn": ["Q-3"],
+      "band": "Katheryne  要你定 2 · 要问 2 · 到时 1  最久等 4 天",
+      "adoptable": ["D-1"],
+      "newItems": [],
+      "notice": null
+    },
+    {
+      "action": { "click": "采纳建议", "id": "D-1" },
+      "appendEvent": { "id": "D-1", "action": "done", "note": "按建议：照常，问题不大" },
+      "open": { "ask": ["Q-3", "Q-6"], "decide": ["D-2"], "later": ["L-4"] },
+      "localMarked": ["D-1"]
+    },
+    {
+      "read": "ledger-2.json",
+      "note": "ledger-2 里 D-1 仍是 open（维护方还没处理事件），本地标记保留",
+      "open": { "ask": ["Q-3", "Q-6", "Q-10"], "decide": ["D-2"], "later": ["L-4"] },
+      "newItems": ["Q-10"],
+      "notice": "Katheryne 新事项（要问）：发给运营的补推通知　来自记账对话",
+      "band": "Katheryne  要你定 1 · 要问 3 · 到时 1  最久等 4 天"
+    }
+  ]
+}
