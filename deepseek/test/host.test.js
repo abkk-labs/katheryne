@@ -1,6 +1,6 @@
 /**
- * Host 半的集成测试：临时目录里的记账文件 + 假 sessionController。
- * 不碰 ~/.claude/kk-todo。
+ * Host 半的集成测试：临时目录里的多份记账文件 + 假 sessionController + me.json。
+ * 不碰 ~/.claude 或真实的 ~/.katheryne。
  */
 
 import assert from 'node:assert/strict'
@@ -13,6 +13,8 @@ import test from 'node:test'
 import { KatheryneHost } from '../index.js'
 import { eventsPathOf } from '../src/io.js'
 
+const T0 = Date.parse('2027-01-15T08:00:00Z')
+
 function makeCtx(controller) {
   return {
     get(name) {
@@ -24,13 +26,36 @@ function makeCtx(controller) {
 async function withTemp(t, fn) {
   const dir = await mkdtemp(join(tmpdir(), 'katheryne-host-'))
   const oldHome = process.env.DSH_HOME
-  process.env.DSH_HOME = dir
+  process.env.DSH_HOME = join(dir, 'dsh-home')
   t.after(async () => {
     if (oldHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = oldHome
     await rm(dir, { recursive: true, force: true })
   })
   return fn(dir)
+}
+
+function makeHost(ctx, { ledgerPath, mePath, clock = () => T0 }) {
+  return new KatheryneHost(ctx, { ledgerPath, mePath, pollMs: 15_000, clock })
+}
+
+function groups(view) {
+  return Array.isArray(view.groups) ? view.groups : []
+}
+
+function openIds(view, kind) {
+  return groups(view).flatMap(group => group.open[kind]).map(item => item.id)
+}
+
+function doneIds(view) {
+  return groups(view)
+    .flatMap(group => group.done)
+    .filter(item => item.status === 'done')
+    .map(item => item.id)
+}
+
+function groupByName(view, name) {
+  return groups(view).find(group => group.name === name)
 }
 
 const LEDGER_ONE = JSON.stringify({
@@ -44,13 +69,13 @@ const LEDGER_ONE = JSON.stringify({
 })
 
 test('没配置 ledgerPath：面板引导，横条不显示', async t => {
-  await withTemp(t, async () => {
-    const host = new KatheryneHost(makeCtx(), { ledgerPath: '', pollMs: 15_000 })
+  await withTemp(t, async dir => {
+    const host = makeHost(makeCtx(), { ledgerPath: '', mePath: join(dir, 'me.json') })
     await host.refresh()
     assert.equal(host.view.configured, false)
     assert.equal(host.view.guidance, '先在插件配置里填记账文件路径')
     assert.equal(host.view.band.visible, false)
-    assert.equal(host.view.band.text, '')
+    assert.equal(host.view.groups.length, 0)
   })
 })
 
@@ -59,22 +84,23 @@ test('读文件、点采纳建议、事件只追加、记账文件不变', async
     const ledgerPath = join(dir, 'mond.json')
     await writeFile(ledgerPath, LEDGER_ONE, 'utf8')
     const before = await readFile(ledgerPath)
-    const host = new KatheryneHost(makeCtx(), { ledgerPath, pollMs: 15_000 })
+    const host = makeHost(makeCtx(), { ledgerPath, mePath: join(dir, 'me.json') })
 
     await host.refresh()
     assert.equal(host.view.counts.ask, 1)
     assert.equal(host.view.counts.decide, 1)
     assert.equal(host.view.counts.later, 1)
+    assert.equal(groupByName(host.view, '记账对话').key, ledgerPath)
 
     const response = await host.handleHttp(new Request('http://x/api/katheryne', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ op: 'action', id: 'D-1', action: 'adopt' }),
+      body: JSON.stringify({ op: 'action', source: ledgerPath, id: 'D-1', action: 'adopt' }),
     }))
     const data = await response.json()
     assert.equal(data.ok, true)
     assert.deepEqual(data.view.localMarked, ['D-1'])
-    assert.deepEqual(data.view.groups.decide.map(item => item.id), [])
+    assert.deepEqual(openIds(data.view, 'decide'), [])
     assert.equal(data.sent, false)
     assert.equal(data.sendError, '记账文件里没写 ownerSession')
     assert.equal(data.replyMessage, '关于 D-1（下周发版要不要延期）：我采纳建议——照常，问题不大')
@@ -111,10 +137,10 @@ test('回复：有 ownerSession 就发给它，没有就返回原因', async t =
         return { accepted: true }
       },
     }
-    const host = new KatheryneHost(makeCtx(controller), { ledgerPath, pollMs: 15_000 })
+    const host = makeHost(makeCtx(controller), { ledgerPath, mePath: join(dir, 'me.json') })
     await host.refresh()
 
-    const replied = await host.reply('Q-1', '选 A 套')
+    const replied = await host.reply(ledgerPath, 'Q-1', '选 A 套')
     assert.equal(replied.sent, true)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].sessionId, 'sess-123')
@@ -127,7 +153,7 @@ test('回复：有 ownerSession 就发给它，没有就返回原因', async t =
     })
     await writeFile(ledgerPath, noOwner, 'utf8')
     await host.refresh()
-    const fallback = await host.reply('Q-1', '选 A 套')
+    const fallback = await host.reply(ledgerPath, 'Q-1', '选 A 套')
     assert.equal(fallback.sent, false)
     assert.equal(fallback.reason, '记账文件里没写 ownerSession')
     assert.equal(fallback.message, '关于 Q-1（确认配色）：选 A 套')
@@ -138,21 +164,22 @@ test('坏 JSON：刚改过不报错，超过 30 秒才报错', async t => {
   await withTemp(t, async dir => {
     const ledgerPath = join(dir, 'mond.json')
     await writeFile(ledgerPath, '{坏', 'utf8')
-    const host = new KatheryneHost(makeCtx(), { ledgerPath, pollMs: 15_000 })
+    await utimes(ledgerPath, new Date(T0), new Date(T0))
+    const host = makeHost(makeCtx(), { ledgerPath, mePath: join(dir, 'me.json') })
 
     await host.refresh()
-    assert.equal(host.view.writing, true)
-    assert.equal(host.view.error, null)
+    assert.equal(groups(host.view)[0].writing, true)
+    assert.equal(groups(host.view)[0].error, null)
 
-    const old = new Date(Date.now() - 40_000)
+    const old = new Date(T0 - 40_000)
     await utimes(ledgerPath, old, old)
     await host.refresh()
-    assert.equal(host.view.writing, false)
-    assert.equal(host.view.error.kind, 'parse')
+    assert.equal(groups(host.view)[0].writing, false)
+    assert.equal(groups(host.view)[0].error.kind, 'parse')
 
     await writeFile(ledgerPath, LEDGER_ONE, 'utf8')
     await host.refresh()
-    assert.equal(host.view.error, null)
+    assert.equal(groups(host.view)[0].error, null)
     assert.equal(host.view.counts.ask, 1)
   })
 })
@@ -163,12 +190,12 @@ test('事件写不进去：不标记、不隐藏这一条', async t => {
     await writeFile(ledgerPath, LEDGER_ONE, 'utf8')
     await mkdir(eventsPathOf(ledgerPath))
 
-    const host = new KatheryneHost(makeCtx(), { ledgerPath, pollMs: 15_000 })
+    const host = makeHost(makeCtx(), { ledgerPath, mePath: join(dir, 'me.json') })
     await host.refresh()
-    const result = await host.action('Q-3', 'done', new AbortController().signal)
+    const result = await host.action(ledgerPath, 'Q-3', 'done', new AbortController().signal)
     assert.equal(result.ok, false)
     assert.match(result.error, /没写进记账文件/)
-    assert.deepEqual(result.view.groups.ask.map(item => item.id), ['Q-3'])
+    assert.deepEqual(openIds(result.view, 'ask'), ['Q-3'])
     assert.deepEqual(result.view.localMarked, [])
   })
 })
@@ -178,15 +205,220 @@ test('本地标记写状态文件，换一个 Host 实例还在', async t => {
     const ledgerPath = join(dir, 'mond.json')
     await writeFile(ledgerPath, LEDGER_ONE, 'utf8')
 
-    const first = new KatheryneHost(makeCtx(), { ledgerPath, pollMs: 15_000 })
+    const first = makeHost(makeCtx(), { ledgerPath, mePath: join(dir, 'me.json') })
     await first.refresh()
-    const done = await first.action('Q-3', 'done', new AbortController().signal)
+    const done = await first.action(ledgerPath, 'Q-3', 'done', new AbortController().signal)
     assert.equal(done.ok, true)
     assert.deepEqual(done.view.localMarked, ['Q-3'])
 
-    const second = new KatheryneHost(makeCtx(), { ledgerPath, pollMs: 15_000 })
+    const second = makeHost(makeCtx(), { ledgerPath, mePath: join(dir, 'me.json') })
     await second.refresh()
     assert.deepEqual(second.view.localMarked, ['Q-3'])
-    assert.deepEqual(second.view.groups.ask.map(item => item.id), [])
+    assert.deepEqual(openIds(second.view, 'ask'), [])
+  })
+})
+
+test('两份记账文件：按 owner 分组，同编号各写各的事件', async t => {
+  await withTemp(t, async dir => {
+    const a = join(dir, 'a.json')
+    const b = join(dir, 'b.json')
+    await writeFile(a, JSON.stringify({
+      owner: 'A 团队',
+      items: [{ id: 'Q-1', kind: 'ask', title: 'A 的事', status: 'open' }],
+    }), 'utf8')
+    await writeFile(b, JSON.stringify({
+      owner: 'B 团队',
+      items: [
+        { id: 'Q-1', kind: 'ask', title: 'B 的事', status: 'open' },
+        { id: 'D-1', kind: 'decide', title: 'B 的决定', status: 'open' },
+      ],
+    }), 'utf8')
+
+    const host = makeHost(makeCtx(), { ledgerPath: [a, b], mePath: join(dir, 'me.json') })
+    await host.refresh()
+
+    assert.deepEqual(groups(host.view).map(group => group.name), ['A 团队', 'B 团队'])
+    assert.equal(host.view.counts.ask, 2)
+    assert.equal(host.view.counts.decide, 1)
+    const aGroup = groupByName(host.view, 'A 团队')
+    const bGroup = groupByName(host.view, 'B 团队')
+    assert.equal(aGroup.open.ask[0].uid.startsWith(`${a}::`), true)
+    assert.equal(bGroup.open.ask[0].uid.startsWith(`${b}::`), true)
+
+    const doneA = await host.action(a, 'Q-1', 'done', new AbortController().signal)
+    assert.equal(doneA.ok, true)
+    assert.deepEqual(doneA.view.localMarked, ['Q-1'])
+    assert.equal(groupByName(doneA.view, 'A 团队').open.ask.length, 0)
+    assert.equal(groupByName(doneA.view, 'B 团队').open.ask.length, 1)
+
+    assert.equal((await readFile(join(dir, 'a-events.jsonl'), 'utf8')).trim().split('\n').length, 1)
+    await assert.rejects(() => readFile(join(dir, 'b-events.jsonl'), 'utf8'), /ENOENT/)
+  })
+})
+
+test('两份文件的新事项：按来源提醒，ackAll 清掉', async t => {
+  await withTemp(t, async dir => {
+    const a = join(dir, 'a.json')
+    const b = join(dir, 'b.json')
+    await writeFile(a, JSON.stringify({
+      owner: 'A 团队',
+      items: [{ id: 'Q-1', kind: 'ask', title: 'A 的事', status: 'open' }],
+    }), 'utf8')
+    await writeFile(b, JSON.stringify({
+      owner: 'B 团队',
+      items: [{ id: 'Q-1', kind: 'ask', title: 'B 的事', status: 'open' }],
+    }), 'utf8')
+
+    const host = makeHost(makeCtx(), { ledgerPath: [a, b], mePath: join(dir, 'me.json') })
+    await host.refresh()
+    assert.deepEqual(host.view.newItems, [])
+
+    await writeFile(b, JSON.stringify({
+      owner: 'B 团队',
+      items: [
+        { id: 'Q-1', kind: 'ask', title: 'B 的事', status: 'open' },
+        { id: 'Q-2', kind: 'ask', title: 'B 的新事', status: 'open' },
+      ],
+    }), 'utf8')
+    await host.refresh()
+    assert.deepEqual(host.view.newItems, ['Q-2'])
+    assert.equal(host.view.newItemUids[0].startsWith(`${b}::`), true)
+    assert.equal(host.view.notice, 'Katheryne 新事项（要问）：B 的新事　来自B 团队')
+
+    const acked = await host.action(undefined, undefined, 'ackAll')
+    assert.equal(acked.ok, true)
+    assert.deepEqual(acked.view.newItems, [])
+  })
+})
+
+test('me.json 不存在：不报错、不显示空组；添加后出现「我加的」', async t => {
+  await withTemp(t, async dir => {
+    const mePath = join(dir, 'me.json')
+    const host = makeHost(makeCtx(), { ledgerPath: [], mePath })
+    await host.refresh()
+    assert.equal(host.view.groups.length, 0)
+    assert.equal(host.view.errors.length, 0)
+
+    const added = await host.addManual('ask', '买牛奶')
+    assert.equal(added.ok, true)
+    assert.equal(added.id, 'Q-1')
+    assert.deepEqual(host.view.newItems, [])
+    const meGroup = groupByName(host.view, '我加的')
+    assert.ok(meGroup)
+    assert.equal(meGroup.manual, true)
+    assert.equal(meGroup.open.ask[0].title, '买牛奶')
+
+    const decide = await host.addManual('decide', '定一下')
+    assert.equal(decide.id, 'D-1')
+    const later = await host.addManual('later', '月底确认')
+    assert.equal(later.id, 'L-1')
+    const noReply = await host.reply('me', 'Q-1', '不用回复')
+    assert.equal(noReply.ok, false)
+    assert.equal(noReply.error, '手动加的事没有回复')
+
+    const saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.equal(saved.owner, '我自己')
+    assert.equal(saved.items[0].id, 'Q-1')
+    assert.equal(saved.items[0].status, 'open')
+    assert.ok(saved.items[0].since)
+    assert.equal(saved.updatedAt, new Date(T0).toISOString())
+  })
+})
+
+test('me.json 存在但没有条目：不显示空组、不报错', async t => {
+  await withTemp(t, async dir => {
+    const mePath = join(dir, 'me.json')
+    await writeFile(mePath, JSON.stringify({ owner: '我自己', items: [] }), 'utf8')
+    const host = makeHost(makeCtx(), { ledgerPath: [], mePath })
+    await host.refresh()
+    assert.equal(host.view.groups.length, 0)
+    assert.equal(host.view.errors.length, 0)
+  })
+})
+
+test('me.json 添加/完成/撤销/采纳建议直接改文件，不写事件', async t => {
+  await withTemp(t, async dir => {
+    const mePath = join(dir, 'me.json')
+    const host = makeHost(makeCtx(), { ledgerPath: [], mePath })
+
+    await host.addManual('ask', '买牛奶')
+    await host.addManual('decide', '定一下')
+    assert.equal(groupByName(host.view, '我加的').open.decide[0].id, 'D-1')
+
+    const done = await host.action('me', 'Q-1', 'done')
+    assert.equal(done.ok, true)
+    assert.equal(done.manual, true)
+    let saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.equal(saved.items[0].status, 'done')
+    assert.equal(saved.items[0].doneNote, '已完成')
+    assert.ok(saved.items[0].doneAt)
+    assert.deepEqual(groupByName(host.view, '我加的').done.map(item => item.id), ['Q-1'])
+
+    const undo = await host.action('me', 'Q-1', 'undo')
+    assert.equal(undo.ok, true)
+    saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.equal(saved.items[0].status, 'open')
+    assert.equal(saved.items[0].doneAt, undefined)
+    assert.equal(saved.items[0].doneNote, undefined)
+
+    const dismissed = await host.action('me', 'Q-1', 'dismiss')
+    assert.equal(dismissed.ok, true)
+    saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.equal(saved.items[0].status, 'done')
+    assert.equal(saved.items[0].doneNote, '已忽略')
+    await host.action('me', 'Q-1', 'undo')
+
+    // 给 D-1 加个建议，再采纳
+    const raw = JSON.parse(await readFile(mePath, 'utf8'))
+    raw.items[1].suggestion = '照常'
+    await writeFile(mePath, JSON.stringify(raw, null, 2) + '\n', 'utf8')
+    await host.refresh()
+    const adopt = await host.action('me', 'D-1', 'adopt')
+    assert.equal(adopt.ok, true)
+    saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.equal(saved.items[1].status, 'done')
+    assert.equal(saved.items[1].doneNote, '按建议：照常')
+    await assert.rejects(() => readFile(join(dir, 'me-events.jsonl'), 'utf8'), /ENOENT/)
+  })
+})
+
+test('me.json 写文件时删掉办完超过 7 天的条目', async t => {
+  await withTemp(t, async dir => {
+    const mePath = join(dir, 'me.json')
+    const oldDone = new Date(T0 - 8 * 86400_000).toISOString()
+    const recentDone = new Date(T0 - 2 * 86400_000).toISOString()
+    await writeFile(mePath, JSON.stringify({
+      owner: '我自己',
+      items: [
+        { id: 'Q-1', kind: 'ask', title: '老完成', status: 'done', doneAt: oldDone, doneNote: '已完成' },
+        { id: 'Q-2', kind: 'ask', title: '新完成', status: 'done', doneAt: recentDone, doneNote: '已完成' },
+        { id: 'Q-3', kind: 'ask', title: '还开着', status: 'open' },
+      ],
+    }), 'utf8')
+
+    const host = makeHost(makeCtx(), { ledgerPath: [], mePath })
+    await host.refresh()
+    assert.equal(groupByName(host.view, '我加的').items.length, 3)
+
+    await host.addManual('later', '新的一条')
+    const saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.deepEqual(saved.items.map(item => item.id), ['Q-2', 'Q-3', 'L-1'])
+  })
+})
+
+test('文件没有 owner 时组名用文件名；字符串和数组两种配置都认', async t => {
+  await withTemp(t, async dir => {
+    const a = join(dir, 'a.json')
+    const b = join(dir, 'b.json')
+    await writeFile(a, JSON.stringify({ items: [{ id: 'Q-1', kind: 'ask', title: 'A', status: 'open' }] }), 'utf8')
+    await writeFile(b, JSON.stringify({ items: [{ id: 'D-1', kind: 'decide', title: 'B', status: 'open' }] }), 'utf8')
+
+    const asString = makeHost(makeCtx(), { ledgerPath: a, mePath: join(dir, 'me.json') })
+    await asString.refresh()
+    assert.deepEqual(groups(asString.view).map(group => group.name), ['a.json'])
+
+    const asArray = makeHost(makeCtx(), { ledgerPath: [a, b], mePath: join(dir, 'me.json') })
+    await asArray.refresh()
+    assert.deepEqual(groups(asArray.view).map(group => group.name), ['a.json', 'b.json'])
   })
 })

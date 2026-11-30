@@ -514,3 +514,228 @@ export function replyText(item, text) {
 export function adoptText(item) {
   return `关于 ${item.id}（${item.title}）：我采纳建议——${item.suggestion}`
 }
+
+// ---------- 第 7 节：手动添加（~/.katheryne/me.json） ----------
+
+export const ME_OWNER = '我自己'
+export const ME_GROUP_NAME = '我加的'
+export const MANUAL_PREFIX = { ask: 'Q', decide: 'D', later: 'L' }
+export const MANUAL_KEEP_DONE = 7 * DAY
+
+/** 同一份文件里，按同前缀最大数字加 1。 */
+export function nextManualId(items, kind) {
+  const prefix = MANUAL_PREFIX[kind]
+  let max = 0
+  for (const item of items) {
+    const match = /^([A-Z])-(\d+)$/.exec(String(item?.id ?? ''))
+    if (!match || match[1] !== prefix) continue
+    max = Math.max(max, Number(match[2]))
+  }
+  return `${prefix}-${max + 1}`
+}
+
+/** 手动添加的标题：空白压成一个空格，最多 80 字。 */
+export function collapseManualTitle(title) {
+  return clip(String(title ?? '').trim().replace(/\s+/g, ' '), 80)
+}
+
+/** 往 me 的 items 数组里追加一条。 */
+export function manualAddItems(items, kind, title, now) {
+  if (!KINDS.includes(kind)) return { error: '不认识的类型' }
+  const clean = collapseManualTitle(title)
+  if (!clean) return { error: '先写一句话' }
+  const id = nextManualId(items, kind)
+  const item = { id, kind, title: clean, since: new Date(now).toISOString(), status: 'open' }
+  return { items: [...items, item], item }
+}
+
+/** 直接改 me 的 items：完成 / 忽略 / 采纳建议 / 撤销。 */
+export function manualMarkItems(items, id, action, now) {
+  const index = items.findIndex(item => item !== null && typeof item === 'object' && item.id === id)
+  if (index < 0) return { error: '找不到这一条' }
+  const item = items[index]
+
+  if (action === 'undo') {
+    return {
+      items: items.map(candidate => {
+        if (candidate !== item) return candidate
+        const { doneAt: _doneAt, doneNote: _doneNote, ...rest } = candidate
+        return { ...rest, status: 'open' }
+      }),
+    }
+  }
+
+  if (action === 'done' || action === 'dismiss') {
+    const doneNote = action === 'done' ? '已完成' : '已忽略'
+    return {
+      items: items.map(candidate => candidate === item
+        ? { ...candidate, status: 'done', doneAt: new Date(now).toISOString(), doneNote }
+        : candidate),
+    }
+  }
+
+  if (action === 'adopt') {
+    if (item.kind !== 'decide') return { error: '只有「要你定」的条目才能采纳建议' }
+    if (typeof item.suggestion !== 'string' || item.suggestion.trim() === '') {
+      return { error: '这一条没有建议' }
+    }
+    const doneNote = `按建议：${clip(item.suggestion, 60)}`
+    return {
+      items: items.map(candidate => candidate === item
+        ? { ...candidate, status: 'done', doneAt: new Date(now).toISOString(), doneNote }
+        : candidate),
+    }
+  }
+
+  return { error: '不认识的操作' }
+}
+
+/** 写 me 文件时顺手删掉办完超过 7 天的条目。 */
+export function pruneManualDone(items, now) {
+  return items.filter(item => {
+    if (item === null || typeof item !== 'object' || item.status !== 'done') return true
+    const doneAt = parseTime(item.doneAt)
+    if (doneAt === undefined) return true
+    return now - doneAt < MANUAL_KEEP_DONE
+  })
+}
+
+/** me 的显示用状态：全部见过、不产生「新」、不产生本地标记。 */
+export function manualState(items) {
+  return {
+    version: 1,
+    seen: items.map(item => item.id),
+    firstSeen: {},
+    fresh: {},
+    marks: {},
+  }
+}
+
+/** 手动条目不参与新事项提醒。 */
+export function formatNewNotice(items) {
+  if (items.length === 0) return null
+  if (items.length === 1) {
+    const item = items[0]
+    const from = item.sourceOwner ? `　来自${item.sourceOwner}` : ''
+    return `Katheryne 新事项（${KIND_NAME[item.kind]}）：${clip(item.title, 40)}${from}`
+  }
+  const titles = items.slice(0, 3).map(item => clip(item.title, 16)).join('、')
+  return `Katheryne 新增 ${items.length} 条：${titles}${items.length > 3 ? '…' : ''}`
+}
+
+/**
+ * 把多份来源（记账文件 + me.json）合成界面视图。
+ * 每份来源的 items 已经是 computeView 算好的条目。
+ *
+ * @param {Array<object>} sources
+ * @param {{ configured?: boolean, guidance?: string }} [options]
+ */
+export function mergeSourceViews(sources, options = {}) {
+  const groups = []
+  const allItems = []
+
+  for (const source of sources) {
+    const items = (source.items ?? []).map(item => ({
+      ...item,
+      uid: `${source.key}::${item.id}`,
+      sourceKey: source.key,
+      sourceName: source.name,
+      sourceOwner: source.owner,
+      manual: source.manual === true,
+      canReply: source.manual !== true,
+      isNew: source.manual === true ? false : item.isNew,
+      syncPending: source.manual === true ? false : item.syncPending,
+      mark: source.manual === true ? undefined : item.mark,
+    }))
+    allItems.push(...items)
+
+    const open = {
+      ask: items.filter(item => item.isOpen && item.kind === 'ask'),
+      decide: items.filter(item => item.isOpen && item.kind === 'decide'),
+      later: items.filter(item => item.isOpen && item.kind === 'later'),
+    }
+    const done = items
+      .filter(item => item.status === 'done' || item.syncPending)
+      .sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0) || a.index - b.index)
+
+    if (source.manual === true && items.length === 0) continue
+
+    groups.push({
+      key: source.key,
+      name: source.name,
+      path: source.path,
+      owner: source.owner,
+      manual: source.manual === true,
+      doc: source.doc,
+      updatedAt: source.updatedAt,
+      stale: source.stale === true,
+      error: source.error ?? null,
+      writing: source.writing === true,
+      missing: source.missing === true,
+      stateWarning: source.stateWarning,
+      items,
+      open,
+      done,
+      hasItems: items.length > 0,
+    })
+  }
+
+  const counts = { ask: 0, decide: 0, later: 0 }
+  for (const group of groups) {
+    counts.ask += group.open.ask.length
+    counts.decide += group.open.decide.length
+    counts.later += group.open.later.length
+  }
+
+  const openItems = groups.flatMap(group => [
+    ...group.open.decide,
+    ...group.open.ask,
+    ...group.open.later,
+  ])
+  const oldest = Math.max(0, ...openItems.map(item => item.waitingDays))
+
+  const parts = []
+  for (const [kind, name] of BAND_NAMES) {
+    if (counts[kind] > 0) parts.push(`${name} ${counts[kind]}`)
+  }
+  const bandVisible = parts.length > 0
+  const bandText = bandVisible
+    ? `Katheryne  ${parts.join(' · ')}${oldest > 0 ? `  最久等 ${oldest} 天` : ''}`
+    : ''
+
+  const newOnes = allItems.filter(item => item.isNew && !item.manual)
+  const newText = newOnes.length === 0
+    ? ''
+    : newOnes.length === 1
+      ? `新：${clip(newOnes[0].title, 40)}`
+      : `新 ${newOnes.length} 条：${clip(newOnes[0].title, 16)} 等`
+
+  const errors = groups.filter(group => group.error).map(group => group.error)
+  const ignored = []
+  for (const source of sources) {
+    for (const entry of source.ignored ?? []) {
+      ignored.push({ ...entry, source: source.key, sourceName: source.name })
+    }
+  }
+
+  return {
+    configured: options.configured !== false,
+    guidance: options.guidance,
+    groups,
+    counts,
+    items: allItems,
+    band: { visible: bandVisible, text: bandText, warn: oldest >= 3, oldest, newText },
+    newItems: newOnes.map(item => item.id),
+    newItemUids: newOnes.map(item => item.uid),
+    notice: formatNewNotice(newOnes),
+    adoptable: groups.flatMap(group => group.open.decide
+      .filter(item => item.suggestion !== undefined)
+      .map(item => item.id)),
+    ignored,
+    localMarked: allItems.filter(item => item.syncPending).map(item => item.id),
+    firstRun: sources.some(source => source.firstRun === true),
+    errors,
+    hasError: errors.length > 0,
+    now: 0,
+  }
+}

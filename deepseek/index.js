@@ -2,26 +2,32 @@
  * Katheryne · DeepSeek Harness 版（Host 半）
  *
  * 职责：
- * - 每 15 秒读一次记账文件（只读）；
+ * - 读多份记账文件（只读），按文件分组；
+ * - 总是读 ~/.katheryne/me.json；这一份由界面代用户直接改；
  * - 通过 /api/katheryne 给网页界面提供视图和动作；
- * - 动作只往 <记账文件名>-events.jsonl 追加一行；
- * - 回复/采纳建议时，尽量把消息发给记账文件里写的 ownerSession。
+ * - 别人的记账文件只往旁边的事件文件追加一行；me.json 不写事件。
  *
  * 适配：dsh 0.2.2-rc.5（Cordis 4.1.0）。
  */
 
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 
 import {
+  ME_GROUP_NAME,
+  ME_OWNER,
   adoptText,
   classifyRead,
   computeView,
   emptyState,
-  emptyView,
+  manualAddItems,
+  manualMarkItems,
+  manualState,
+  mergeSourceViews,
   normalizeState,
   parseLedger,
   planAction,
+  pruneManualDone,
   replyText,
 } from './src/core.js'
 import {
@@ -29,9 +35,12 @@ import {
   eventsPathOf,
   expandHome,
   loadStateFile,
+  meFilePath,
+  readJsonFile,
   readLedger,
   saveStateFile,
   statePathOf,
+  writeJsonFile,
 } from './src/io.js'
 
 export const name = 'katheryne'
@@ -53,28 +62,110 @@ function json(value, status = 200) {
   })
 }
 
+/** 单个字符串或字符串数组都行；空值/重复/me.json 自己那一份都过滤掉。 */
+export function normalizeLedgerPaths(raw, mePath) {
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []
+  const paths = []
+  const seen = new Set()
+  for (const value of list) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (trimmed === '') continue
+    const path = resolve(expandHome(trimmed))
+    if (path === mePath) continue
+    if (seen.has(path)) continue
+    seen.add(path)
+    paths.push(path)
+  }
+  return paths
+}
+
+function createLedgerSource(path) {
+  const state = emptyState()
+  return {
+    key: path,
+    path,
+    manual: false,
+    statePath: statePathOf(path),
+    stateLoaded: false,
+    state,
+    savedStateJson: JSON.stringify(state),
+    lastGood: undefined,
+    lastGoodMtimeMs: undefined,
+    error: null,
+    writing: false,
+    missing: false,
+    stateWarning: undefined,
+    items: [],
+    ignored: [],
+    firstRun: false,
+    owner: undefined,
+    ownerSession: undefined,
+    doc: undefined,
+    updatedAt: undefined,
+    stale: false,
+    name: basename(path),
+  }
+}
+
+function createMeSource(path) {
+  return {
+    key: 'me',
+    path,
+    manual: true,
+    name: ME_GROUP_NAME,
+    owner: ME_OWNER,
+    ownerSession: undefined,
+    doc: undefined,
+    updatedAt: undefined,
+    stale: false,
+    error: null,
+    writing: false,
+    missing: false,
+    stateWarning: undefined,
+    items: [],
+    ignored: [],
+    firstRun: false,
+  }
+}
+
+function sourceSummary(source) {
+  return {
+    key: source.key,
+    path: source.path,
+    name: source.name,
+    owner: source.owner,
+    ownerSession: source.ownerSession,
+    doc: source.doc,
+    updatedAt: source.updatedAt,
+    stale: source.stale,
+    error: source.error,
+    writing: source.writing,
+    missing: source.missing,
+    stateWarning: source.stateWarning,
+    manual: source.manual,
+    items: source.items,
+    ignored: source.ignored,
+    firstRun: source.firstRun,
+  }
+}
+
 export class KatheryneHost {
-  constructor(ctx, config) {
+  constructor(ctx, config = {}) {
     this.ctx = ctx
-    this.ledgerPath = config.ledgerPath
+    this.mePath = config.mePath ? resolve(expandHome(config.mePath)) : meFilePath()
+    this.ledgerPaths = normalizeLedgerPaths(config.ledgerPath, this.mePath)
     this.pollMs = config.pollMs
-    this.statePath = this.ledgerPath ? statePathOf(this.ledgerPath) : ''
-    this.state = emptyState()
-    this.stateLoaded = false
-    this.savedStateJson = JSON.stringify(this.state)
-    this.lastGood = undefined
-    this.lastGoodMtimeMs = undefined
+    this.now = typeof config.clock === 'function' ? config.clock : () => Date.now()
+    this.ledgerSources = this.ledgerPaths.map(path => createLedgerSource(path))
+    this.meSource = createMeSource(this.mePath)
+    this.sources = [...this.ledgerSources, this.meSource]
     this.lastRefreshAt = 0
-    this.error = null
-    this.writing = false
-    this.missing = false
-    this.stateSaveError = undefined
-    this.view = emptyView({
-      configured: Boolean(this.ledgerPath),
-      ledgerPath: this.ledgerPath,
-      guidance: this.ledgerPath ? undefined : UNCONFIGURED_GUIDANCE,
-    })
     this.lock = Promise.resolve()
+    this.view = mergeSourceViews([], {
+      configured: this.ledgerPaths.length > 0,
+      guidance: this.ledgerPaths.length > 0 ? undefined : UNCONFIGURED_GUIDANCE,
+    })
   }
 
   /** 串行执行，避免定时刷新和用户点击同时改状态。 */
@@ -90,25 +181,25 @@ export class KatheryneHost {
     }
   }
 
-  async ensureState() {
-    if (this.stateLoaded) return
-    this.stateLoaded = true
-    const raw = this.statePath ? await loadStateFile(this.statePath) : undefined
-    this.state = normalizeState(raw)
-    this.savedStateJson = JSON.stringify(this.state)
+  async ensureState(source) {
+    if (source.stateLoaded) return
+    source.stateLoaded = true
+    const raw = await loadStateFile(source.statePath)
+    source.state = normalizeState(raw)
+    source.savedStateJson = JSON.stringify(source.state)
   }
 
-  async persistState() {
-    if (!this.statePath) return
-    const next = JSON.stringify(this.state)
-    if (next === this.savedStateJson) return
+  async persistState(source) {
+    if (!source.statePath) return
+    const next = JSON.stringify(source.state)
+    if (next === source.savedStateJson) return
     try {
-      await saveStateFile(this.statePath, this.state)
-      this.savedStateJson = next
-      this.stateSaveError = undefined
+      await saveStateFile(source.statePath, source.state)
+      source.savedStateJson = next
+      source.stateWarning = undefined
     } catch (error) {
-      this.stateSaveError = messageOf(error)
-      if (this.view) this.view.stateWarning = '本地状态没保存，重开页面可能又会看到这一条'
+      source.stateWarning = '本地状态没保存，重开页面可能又会看到这一条'
+      void messageOf(error)
     }
   }
 
@@ -118,110 +209,203 @@ export class KatheryneHost {
   }
 
   async refreshNow() {
-    const now = Date.now()
+    const now = this.now()
     this.lastRefreshAt = now
 
-    if (!this.ledgerPath) {
-      this.view = emptyView({
-        configured: false,
-        guidance: UNCONFIGURED_GUIDANCE,
-      })
-      this.view.now = now
-      return
+    for (const source of this.ledgerSources) {
+      await this.refreshLedgerSource(source, now)
     }
+    await this.refreshMeSource(now)
 
-    await this.ensureState()
+    const view = mergeSourceViews(this.sources.map(sourceSummary), {
+      configured: this.ledgerPaths.length > 0,
+      guidance: this.ledgerPaths.length > 0 ? undefined : UNCONFIGURED_GUIDANCE,
+    })
+    view.now = now
+    this.view = view
+  }
 
-    const previous = this.lastGood
+  async refreshLedgerSource(source, now) {
+    await this.ensureState(source)
+
+    const previous = source.lastGood
     let parsed
     let mtimeMs
 
     try {
-      const read = await readLedger(this.ledgerPath)
+      const read = await readLedger(source.path)
       mtimeMs = read.mtimeMs
       parsed = parseLedger(read.text)
-      this.lastGood = parsed
-      this.lastGoodMtimeMs = mtimeMs
-      this.error = null
-      this.writing = false
-      this.missing = false
+      source.lastGood = parsed
+      source.lastGoodMtimeMs = mtimeMs
+      source.error = null
+      source.writing = false
+      source.missing = false
     } catch (error) {
       if (error?.code === 'ENOENT') {
-        this.missing = true
-        this.writing = false
-        this.error = { kind: 'missing', message: `记账文件不存在：${this.ledgerPath}` }
+        source.missing = true
+        source.writing = false
+        source.error = { kind: 'missing', message: `记账文件不存在：${source.path}` }
         parsed = previous
       } else if (error?.code !== undefined) {
-        this.missing = false
-        this.writing = false
-        this.error = { kind: 'read', message: `记账文件读不了：${messageOf(error)}` }
+        source.missing = false
+        source.writing = false
+        source.error = { kind: 'read', message: `记账文件读不了：${messageOf(error)}` }
         parsed = previous
       } else {
         // JSON 坏了：30 秒内刚改过当「正在写」，沿用上次内容；一直坏才报错。
-        const mode = classifyRead({
-          now,
-          mtimeMs,
-          failed: true,
-          hasLastGood: previous !== undefined,
-        })
-        this.missing = false
+        const mode = classifyRead({ now, mtimeMs, failed: true })
+        source.missing = false
         if (mode.mode === 'writing') {
-          this.writing = true
-          this.error = null
+          source.writing = true
+          source.error = null
         } else {
-          this.writing = false
-          this.error = { kind: 'parse', message: `记账文件读不了：${messageOf(error)}` }
+          source.writing = false
+          source.error = { kind: 'parse', message: `记账文件读不了：${messageOf(error)}` }
         }
         parsed = previous
       }
     }
 
     if (!parsed) {
-      this.view = emptyView({
-        configured: true,
-        ledgerPath: this.ledgerPath,
-        error: this.error,
-        writing: this.writing,
-        missing: this.missing,
-      })
-      this.view.now = now
+      source.items = []
+      source.ignored = []
+      source.firstRun = false
+      source.owner = undefined
+      source.ownerSession = undefined
+      source.doc = undefined
+      source.updatedAt = undefined
+      source.stale = false
+      source.name = basename(source.path)
       return
     }
 
     const computed = computeView({
       parsed,
-      state: this.state,
+      state: source.state,
       now,
       meta: {
         configured: true,
-        ledgerPath: this.ledgerPath,
-        error: this.error,
-        writing: this.writing,
-        missing: this.missing,
+        ledgerPath: source.path,
+        error: source.error,
+        writing: source.writing,
+        missing: source.missing,
       },
     })
-    this.state = computed.state
-    this.view = computed.view
-    await this.persistState()
-    if (this.stateSaveError && this.view) {
-      this.view.stateWarning = '本地状态没保存，重开页面可能又会看到这一条'
-    }
+    source.state = computed.state
+    source.items = computed.view.items
+    source.ignored = computed.view.ignored
+    source.firstRun = computed.view.firstRun
+    source.owner = parsed.owner
+    source.ownerSession = parsed.ownerSession
+    source.doc = parsed.doc
+    source.updatedAt = parsed.updatedAt
+    source.stale = computed.view.stale
+    source.name = parsed.owner || basename(source.path)
+    await this.persistState(source)
   }
 
-  async action(id, action, signal) {
+  async refreshMeSource(now) {
+    const raw = await this.readMeRaw()
+    const parsed = parseLedger({ ...raw, items: Array.isArray(raw.items) ? raw.items : [] })
+    const computed = computeView({
+      parsed,
+      state: manualState(parsed.items),
+      now,
+      meta: { configured: true },
+    })
+    const source = this.meSource
+    source.items = computed.view.items
+    source.ignored = computed.view.ignored
+    source.firstRun = false
+    source.name = ME_GROUP_NAME
+    source.owner = ME_OWNER
+    source.ownerSession = undefined
+    source.doc = parsed.doc
+    source.updatedAt = parsed.updatedAt
+    source.stale = computed.view.stale
+    source.error = null
+    source.writing = false
+    source.missing = false
+    source.stateWarning = undefined
+  }
+
+  async readMeRaw() {
+    const read = await readJsonFile(this.mePath)
+    if (!read.found || read.value === null || typeof read.value !== 'object' || Array.isArray(read.value)) {
+      return { items: [] }
+    }
+    return { ...read.value, items: Array.isArray(read.value.items) ? read.value.items : [] }
+  }
+
+  async writeMeRaw(raw, items, now) {
+    const pruned = pruneManualDone(items, now)
+    const { ownerSession: _ownerSession, ...rest } = raw
+    await writeJsonFile(this.mePath, {
+      ...rest,
+      owner: ME_OWNER,
+      updatedAt: new Date(now).toISOString(),
+      items: pruned,
+    })
+  }
+
+  /** 按来源 key 找；没带 key 时只在编号唯一时猜一份。 */
+  findSource(sourceKey, id) {
+    if (typeof sourceKey === 'string' && sourceKey !== '') {
+      const source = this.sources.find(candidate => candidate.key === sourceKey)
+      return source ? { source } : { error: '找不到这份清单' }
+    }
+    const matches = this.sources.filter(source => source.items.some(item => item.id === id))
+    if (matches.length === 1) return { source: matches[0] }
+    if (matches.length > 1) return { error: '编号在多份清单里重复，请从界面上带来源再试' }
+    return { error: '找不到这一条' }
+  }
+
+  async action(sourceKey, id, action, signal) {
     return this.runExclusive(async () => {
-      if (!this.ledgerPath) {
-        return { ok: false, error: '还没有配置记账文件，先在插件配置里填 ledgerPath', view: this.view }
-      }
       await this.refreshNow()
-      if (!this.lastGood) {
-        return { ok: false, error: this.error?.message ?? '记账文件还没读到', view: this.view }
+
+      if (action === 'ackAll') {
+        for (const source of this.ledgerSources) {
+          source.state = { ...source.state, fresh: {} }
+          await this.persistState(source)
+        }
+        await this.refreshNow()
+        return { ok: true, view: this.view }
       }
 
+      const found = this.findSource(sourceKey, id)
+      if (found.error) return { ok: false, error: found.error, view: this.view }
+      const source = found.source
+
+      if (source.manual) {
+        return this.manualAction(source, id, action)
+      }
+
+      if (action === 'ack') {
+        const plan = planAction({
+          parsed: source.lastGood ?? { items: [], ignored: [] },
+          state: source.state,
+          now: this.now(),
+          id,
+          action,
+        })
+        if (plan.error) return { ok: false, error: plan.error, view: this.view }
+        source.state = plan.state
+        await this.persistState(source)
+        await this.refreshNow()
+        return { ok: true, view: this.view }
+      }
+
+      if (!source.lastGood) {
+        return { ok: false, error: source.error?.message ?? '记账文件还没读到', view: this.view }
+      }
+
+      const now = this.now()
       const plan = planAction({
-        parsed: this.lastGood,
-        state: this.state,
-        now: Date.now(),
+        parsed: source.lastGood,
+        state: source.state,
+        now,
         id,
         action,
       })
@@ -229,7 +413,7 @@ export class KatheryneHost {
 
       if (plan.event) {
         try {
-          await appendEventLine(eventsPathOf(this.ledgerPath), plan.event)
+          await appendEventLine(eventsPathOf(source.path), plan.event)
         } catch (error) {
           return {
             ok: false,
@@ -240,23 +424,23 @@ export class KatheryneHost {
       }
 
       let warning
-      this.state = plan.state
+      source.state = plan.state
       try {
-        await saveStateFile(this.statePath, this.state)
-        this.savedStateJson = JSON.stringify(this.state)
+        await saveStateFile(source.statePath, source.state)
+        source.savedStateJson = JSON.stringify(source.state)
       } catch (error) {
         warning = '本地状态没保存，重开页面可能又会看到这一条'
-        this.stateSaveError = messageOf(error)
+        source.stateWarning = messageOf(error)
       }
 
-      const item = this.lastGood.items.find(candidate => candidate.id === id)
+      const item = source.lastGood.items.find(candidate => candidate.id === id)
       let sent
       let sendError
       let replyMessage
       if (action === 'adopt' && item) {
         replyMessage = adoptText(item)
-        if (this.lastGood.ownerSession) {
-          const result = await this.sendToOwner(replyMessage, signal)
+        if (source.ownerSession) {
+          const result = await this.sendToOwner(source, replyMessage, signal)
           sent = result.sent
           sendError = result.reason
         } else {
@@ -274,28 +458,88 @@ export class KatheryneHost {
       else if (action === 'adopt') message = `${id} 已按建议办完`
       else if (action === 'undo') message = `已撤销 ${id}`
 
-      return { ok: true, view: this.view, event: plan.event, message, warning, sent, sendError, replyMessage }
+      return {
+        ok: true,
+        view: this.view,
+        event: plan.event,
+        message,
+        warning,
+        sent,
+        sendError,
+        replyMessage,
+        owner: source.owner,
+      }
     })
   }
 
-  async reply(id, text, signal) {
+  async manualAction(source, id, action) {
+    const now = this.now()
+    const raw = await this.readMeRaw()
+    const plan = manualMarkItems(raw.items, id, action, now)
+    if (plan.error) return { ok: false, error: plan.error, view: this.view }
+    try {
+      await this.writeMeRaw(raw, plan.items, now)
+    } catch (error) {
+      return {
+        ok: false,
+        error: `没写进 ~/.katheryne/me.json，请重试（${messageOf(error)}）`,
+        view: this.view,
+      }
+    }
+    await this.refreshNow()
+    let message = ''
+    if (action === 'done') message = `${id} 已完成`
+    else if (action === 'dismiss') message = `${id} 已忽略`
+    else if (action === 'adopt') message = `${id} 已按建议办完`
+    else if (action === 'undo') message = `已撤销 ${id}`
+    return { ok: true, view: this.view, manual: true, message }
+  }
+
+  async addManual(kind, title) {
     return this.runExclusive(async () => {
-      if (!this.ledgerPath) {
-        return { ok: false, error: '还没有配置记账文件，先在插件配置里填 ledgerPath' }
+      const now = this.now()
+      const raw = await this.readMeRaw()
+      const plan = manualAddItems(raw.items, kind, title, now)
+      if (plan.error) return { ok: false, error: plan.error, view: this.view }
+      try {
+        await this.writeMeRaw(raw, plan.items, now)
+      } catch (error) {
+        return {
+          ok: false,
+          error: `没写进 ~/.katheryne/me.json，请重试（${messageOf(error)}）`,
+          view: this.view,
+        }
       }
       await this.refreshNow()
-      const item = this.lastGood?.items.find(candidate => candidate.id === id)
+      return {
+        ok: true,
+        view: this.view,
+        id: plan.item.id,
+        title: plan.item.title,
+        message: `已添加 ${plan.item.id} 到「${ME_GROUP_NAME}」：${plan.item.title}`,
+      }
+    })
+  }
+
+  async reply(sourceKey, id, text, signal) {
+    return this.runExclusive(async () => {
+      await this.refreshNow()
+      const found = this.findSource(sourceKey, id)
+      if (found.error) return { ok: false, error: found.error }
+      const source = found.source
+      if (source.manual) return { ok: false, error: '手动加的事没有回复' }
+      const item = source.lastGood?.items.find(candidate => candidate.id === id)
       if (!item) return { ok: false, error: '找不到这一条' }
       const body = typeof text === 'string' ? text.trim() : ''
       if (!body) return { ok: false, error: '回复内容是空的' }
       const message = replyText(item, body)
-      const result = await this.sendToOwner(message, signal)
-      return { ok: true, message, owner: this.lastGood?.owner, ...result }
+      const result = await this.sendToOwner(source, message, signal)
+      return { ok: true, message, owner: source.owner, sourceName: source.name, ...result }
     })
   }
 
-  async sendToOwner(message, signal) {
-    const ownerSession = this.lastGood?.ownerSession
+  async sendToOwner(source, message, signal) {
+    const ownerSession = source.ownerSession
     if (!ownerSession) return { sent: false, reason: '记账文件里没写 ownerSession' }
     const controller = this.ctx.get('sessionController')
     if (!controller || typeof controller.prompt !== 'function') {
@@ -328,14 +572,17 @@ export class KatheryneHost {
       const op = typeof body.op === 'string' ? body.op : 'state'
 
       if (op === 'state') {
-        if (Date.now() - this.lastRefreshAt > 5_000) await this.refresh()
+        if (this.now() - this.lastRefreshAt > 5_000) await this.refresh()
         return json({ ok: true, view: this.view })
       }
       if (op === 'action') {
-        return json(await this.action(body.id, body.action, request.signal))
+        return json(await this.action(body.source, body.id, body.action, request.signal))
+      }
+      if (op === 'add') {
+        return json(await this.addManual(body.kind, body.title))
       }
       if (op === 'reply') {
-        return json(await this.reply(body.id, body.text, request.signal))
+        return json(await this.reply(body.source, body.id, body.text, request.signal))
       }
       return json({ ok: false, error: '不认识的操作', view: this.view }, 400)
     } catch (error) {
@@ -346,15 +593,17 @@ export class KatheryneHost {
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
- * @param {{ ledgerPath?: string, pollMs?: number }} [config]
+ * @param {{ ledgerPath?: string | string[], pollMs?: number }} [config]
  */
 export function apply(ctx, config = {}) {
-  const rawPath = typeof config.ledgerPath === 'string' ? config.ledgerPath.trim() : ''
-  const ledgerPath = rawPath ? resolve(expandHome(rawPath)) : ''
   const poll = Number(config.pollMs)
   const pollMs = Number.isFinite(poll) ? Math.max(1_000, poll) : 15_000
 
-  const host = new KatheryneHost(ctx, { ledgerPath, pollMs })
+  const host = new KatheryneHost(ctx, {
+    ledgerPath: config.ledgerPath,
+    pollMs,
+    clock: () => Date.now(),
+  })
 
   ctx.effect(() => {
     void host.refresh()
@@ -382,4 +631,3 @@ export function apply(ctx, config = {}) {
     }, 'katheryne: /api/katheryne')
   })
 }
-

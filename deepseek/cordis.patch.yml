@@ -2,4 +2,5 @@
     - id: katheryne
       name: '@local/katheryne-dsh'
       config:
+        # 一份写字符串，多份写数组；留空就只读 ~/.katheryne/me.json
         ledgerPath: ''

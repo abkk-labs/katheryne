@@ -11,27 +11,58 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { computeView, emptyState, parseLedger, planAction } from '../src/core.js'
+import { computeView, emptyState, mergeSourceViews, parseLedger, planAction } from '../src/core.js'
 import { appendEventLine } from '../src/io.js'
 
 const FIXTURES = fileURLToPath(new URL('../../spec/fixtures/', import.meta.url))
 
+function mergeOne(parsed, state, now, meta) {
+  const computed = computeView({ parsed, state, now, meta })
+  const view = computed.view
+  const source = {
+    key: meta.ledgerPath,
+    path: meta.ledgerPath,
+    name: view.owner || 'ledger.json',
+    owner: view.owner,
+    ownerSession: view.ownerSession,
+    doc: view.doc,
+    updatedAt: view.updatedAt,
+    stale: view.stale,
+    error: view.error,
+    writing: view.writing,
+    missing: view.missing,
+    manual: false,
+    items: view.items,
+    ignored: view.ignored,
+    firstRun: view.firstRun,
+  }
+  return {
+    state: computed.state,
+    view: mergeSourceViews([source], { configured: true }),
+  }
+}
+
 function project(view) {
+  const open = kind => view.groups.flatMap(group => group.open[kind]).map(item => item.id)
+  const askItems = view.groups.flatMap(group => group.open.ask)
   return {
     firstRun: view.firstRun,
     open: {
-      ask: view.groups.ask.map(item => item.id),
-      decide: view.groups.decide.map(item => item.id),
-      later: view.groups.later.map(item => item.id),
+      ask: open('ask'),
+      decide: open('decide'),
+      later: open('later'),
     },
-    done: view.groups.done.filter(item => item.status === 'done').map(item => item.id),
+    done: view.groups
+      .flatMap(group => group.done)
+      .filter(item => item.status === 'done')
+      .map(item => item.id),
     ignored: view.ignored.map(entry => entry.id),
     waitingDays: Object.fromEntries(
-      view.groups.ask
+      askItems
         .filter(item => item.waitingDays > 0)
         .map(item => [item.id, item.waitingDays]),
     ),
-    waitingWarn: view.groups.ask.filter(item => item.waitingWarn).map(item => item.id),
+    waitingWarn: askItems.filter(item => item.waitingWarn).map(item => item.id),
     band: view.band.text,
     adoptable: view.adoptable,
     newItems: view.newItems,
@@ -68,7 +99,7 @@ test('fixtures：首次读 → 采纳建议 → 再读 ledger-2', async t => {
 
   // ---- 第一步：第一次读 ledger-1，不提醒 ----
   const parsed1 = parseLedger(await readFile(ledger1Path, 'utf8'))
-  let result = computeView({ parsed: parsed1, state: emptyState(), now, meta })
+  let result = mergeOne(parsed1, emptyState(), now, meta)
   let actual = project(result.view)
   assertKeys(actual, step1, [
     'firstRun', 'open', 'done', 'ignored', 'waitingDays',
@@ -98,17 +129,18 @@ test('fixtures：首次读 → 采纳建议 → 再读 ledger-2', async t => {
   assert.equal(eventLines.length, 1)
   assert.deepEqual(JSON.parse(eventLines[0]), plan.event)
 
-  result = computeView({ parsed: parsed1, state: plan.state, now, meta })
+  result = mergeOne(parsed1, plan.state, now, meta)
   actual = project(result.view)
   assertKeys(actual, step2, ['open', 'localMarked'])
   assert.deepEqual(result.view.localMarked, ['D-1'])
-  assert.equal(result.view.groups.done[0].id, 'D-1')
-  assert.equal(result.view.groups.done[0].syncPending, true)
-  assert.equal(result.view.groups.done[1].id, 'Q-9')
+  const doneRows = result.view.groups.flatMap(group => group.done)
+  assert.equal(doneRows[0].id, 'D-1')
+  assert.equal(doneRows[0].syncPending, true)
+  assert.equal(doneRows[1].id, 'Q-9')
 
   // ---- 第三步：ledger-2 里 D-1 仍是 open，本地标记保留；Q-10 是新事项 ----
   const parsed2 = parseLedger(await readFile(ledger2Path, 'utf8'))
-  result = computeView({ parsed: parsed2, state: result.state, now, meta })
+  result = mergeOne(parsed2, result.state, now, meta)
   actual = project(result.view)
   assertKeys(actual, step3, ['open', 'newItems', 'notice', 'band'])
   assert.deepEqual(result.view.localMarked, ['D-1'])
