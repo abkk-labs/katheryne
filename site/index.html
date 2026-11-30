@@ -99,6 +99,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .install h2 { font-size: 20px; margin: 0 0 6px; font-family: var(--cjk); }
 .install .sub { color: var(--fg-2); margin: 0 0 16px; font-size: 14px; }
 .win { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+/* 安装框和 JSON 代码框深浅主题下都保持深色 */
+.install .win, .pane:has(> pre.json) { --bg: #0b0f17; --bg-2: #0f1520; --panel: #131a27; --panel-2: #182132; --line: #222c3d; --line-2: #2c384d; --fg: #e7ecf4; --fg-2: #a7b2c4; --fg-3: #6f7b90; --accent: #7aa2ff; --accent-2: #a9c1ff; --ok: #5fd08f; --sel: rgba(122, 162, 255, .14); color-scheme: dark; color: var(--fg); }
 .win-bar { display: flex; align-items: center; gap: 14px; padding: 0 12px 0 14px; height: 44px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .dots { display: flex; gap: 6px; flex: none; }
 .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--line-2); }
