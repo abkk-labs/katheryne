@@ -658,7 +658,8 @@ export function mergeSourceViews(sources, options = {}) {
       .filter(item => item.status === 'done' || item.syncPending)
       .sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0) || a.index - b.index)
 
-    if (source.manual === true && items.length === 0) continue
+    // 手动那份没有条目就不显示；但读不懂时要留一个带错误的组，让界面提示。
+    if (source.manual === true && items.length === 0 && !source.error) continue
 
     groups.push({
       key: source.key,

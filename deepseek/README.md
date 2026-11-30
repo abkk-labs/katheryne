@@ -4,7 +4,7 @@
 
 - 规则正本：`../spec/README.md`。这个文件夹只实现，不改规则。
 - 适配版本：**DeepSeek Harness `0.2.2-rc.5`**（Desktop profile `desktop`，Cordis `4.1.0`）。
-- 状态：已实现。规则层、文件层、Host 集成、Client 注册冒烟测试共 38 项通过；网页里的最终观感需要你装好后看一眼（测试不碰真实数据）。
+- 状态：已实现。规则层、文件层、Host 集成、Client 注册冒烟测试共 41 项通过；网页里的最终观感需要你装好后看一眼（测试不碰真实数据）。
 
 ## 装法
 
@@ -42,7 +42,7 @@
 
 **不填 `ledgerPath` 会怎样**：没配 `ledgerPath` 且 `~/.katheryne/me.json` 里也没有条目时，面板只显示一句「先在插件配置里填记账文件路径」，输入框上方横条不显示。只要手动条目或配置的记账文件里有东西，横条就照常显示。不会去猜路径。
 
-**手动那份不用配置**：`~/.katheryne/me.json` 总是会读；不存在就当空清单，不报错。
+**手动那份不用配置**：`~/.katheryne/me.json` 总是会读；不存在就当空清单，不报错。文件在但读不懂（比如另一个工具正写到一半）时，这次不改它，面板会提示稍后再试；**绝不当空清单覆盖**。
 
 ## 用起来
 
@@ -78,8 +78,8 @@ node --test "test/*.test.js"
 
 - `test/acceptance.test.js`：严格按 `spec/fixtures/expected.json` 的三步走（首次读 → 采纳建议 → 再读 ledger-2），逐字段比对；同时校验记账文件字节不变。
 - `test/core.test.js`：等待天数、`since` / `createdAt`、24 小时「新」过期、撤销、坏 JSON 30 秒、全 0 横条、多条提醒、链接过滤、本地标记自动拿掉。
-- `test/io.test.js`：事件只追加、旧文件没换行时补换行、写失败抛错、状态文件读写、记账文件只读。
-- `test/host.test.js`：临时目录里的完整 Host 流程：两份记账文件分组、同编号事件各写各的、me.json 不存在/添加/完成/撤销/采纳建议/7 天清理、回复发到假 `sessionController`、坏 JSON、事件写失败。
+- `test/io.test.js`：事件只追加、旧文件没换行时补换行、写失败抛错、状态文件读写、记账文件只读、`me.json` 不存在与读不懂分开、写入走临时文件 + rename 且失败不留临时文件。
+- `test/host.test.js`：临时目录里的完整 Host 流程：两份记账文件分组、同编号事件各写各的、me.json 不存在/添加/完成/撤销/采纳建议/7 天清理、坏 me.json 时添加和标记都失败且原文件一个字节不变、回复发到假 `sessionController`、坏 JSON、事件写失败。
 - `test/client.test.js`：Client 模块能注册右侧栏 tab、面板内容和输入框横条。
 
 测试只用 `spec/fixtures/` 和临时目录，不读写 `~/.claude/kk-todo/`。
@@ -93,6 +93,7 @@ node --test "test/*.test.js"
 5. 点「知道了」，「新」消失；刷新页面后不会再弹同一条。
 6. 点「＋ 加一条」，选「要问」写一句 → `~/.katheryne/me.json` 出现，面板多一个「我加的」组；点完成 → 文件里这条 `status` 变 `done`，旁边没有 `me-events.jsonl`；点撤销 → 回到 `open`。
 7. 删掉 `~/.katheryne/me.json` 再刷新 → 「我加的」组消失，不报错。
+8. 把 `~/.katheryne/me.json` 改坏（比如删掉结尾的 `}`）再点「＋ 加一条」→ 提示「现在读不懂…稍后再试」，文件一个字节没变；改回合法 JSON 后就恢复。
 
 ## 已知限制
 
@@ -101,7 +102,7 @@ node --test "test/*.test.js"
 - **回复只对 dsh 会话 id 有效**：Claude Code 的 `local_…` 地址会走复制兜底。
 - **界面文字目前是中文**：插件管理器里的标题/描述有中英两份，面板和横条是中文。
 - **配置要改 profile patch**：本地 bundle 没有自动配置表单；`ledgerPath` 写在 `~/.dsh/profiles/desktop/cordis.patch.yml`。
-- **`me.json` 是整份读改写**：两个宿主同一瞬间都在改，可能丢一次改动；spec 说可以接受。
+- **`me.json` 是整份读改写**：两个宿主同一瞬间都在改，可能丢一次改动；spec 说可以接受。文件读不懂时直接拒绝写，不会把已有条目清空；写入用临时文件 + `rename`，不会留下写了一半的文件。
 - **dsh 还在预览期**：适配 `0.2.2-rc.5`；升级 dsh 后 slot 名、服务名、包路径都可能变，需要重新核对。
 
 ## 文件结构
@@ -254,6 +255,8 @@ ctx.sessionController.prompt({
 ### 对应 spec 第 7 节：手动添加
 
 - 总是读 `~/.katheryne/me.json`；不存在当空清单，不报错；没有条目时「我加的」这组不显示。
+- 文件在但读不懂（读失败、坏 JSON、顶层不是对象）：这次不写，添加/完成等操作直接报错，界面提示稍后再试；绝不当空清单覆盖。
+- 写文件先写同目录临时文件再 `rename`，写一半不会留下半个 `me.json`。
 - 面板右上角「＋ 加一条」：选类型（要问 / 要你定 / 到时）+ 写一句话，追加到 `me.json`。
 - 这一份由界面直接改：完成 / 忽略 / 采纳建议 → `status: "done"` + `doneAt` + `doneNote`；撤销 → 回 `open` 并去掉 `doneAt` / `doneNote`；**不写事件文件**。
 - 编号按同前缀最大数字加 1：`ask` 用 `Q-`、`decide` 用 `D-`、`later` 用 `L-`。

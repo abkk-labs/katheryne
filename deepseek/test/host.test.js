@@ -336,6 +336,61 @@ test('me.json 存在但没有条目：不显示空组、不报错', async t => {
   })
 })
 
+test('me.json 文件在但读不懂：添加失败、不覆盖原文件、面板提示稍后再试', async t => {
+  await withTemp(t, async dir => {
+    const mePath = join(dir, 'me.json')
+    const broken = '{\n  "owner": "我自己",\n  "items": [\n    { "id": "Q-1", "kind": "ask", "title": "已有的事"\n'
+    await writeFile(mePath, broken, 'utf8')
+    const before = await readFile(mePath)
+    const host = makeHost(makeCtx(), { ledgerPath: [], mePath })
+
+    await host.refresh()
+    assert.equal(host.view.hasError, true)
+    const meGroup = groupByName(host.view, '我加的')
+    assert.ok(meGroup)
+    assert.match(meGroup.error.message, /读不懂/)
+
+    const added = await host.addManual('ask', '买牛奶')
+    assert.equal(added.ok, false)
+    assert.match(added.error, /读不懂/)
+    assert.match(added.error, /稍后再试/)
+    assert.ok((await readFile(mePath)).equals(before), '读不懂时绝不能覆盖原文件')
+
+    const marked = await host.action('me', 'Q-1', 'done')
+    assert.equal(marked.ok, false)
+    assert.match(marked.error, /读不懂/)
+    assert.ok((await readFile(mePath)).equals(before), '读不懂时标记也不能写文件')
+
+    // 修好以后照常能加，原条目还在。
+    await writeFile(mePath, JSON.stringify({
+      owner: '我自己',
+      items: [{ id: 'Q-1', kind: 'ask', title: '已有的', status: 'open' }],
+    }), 'utf8')
+    await host.refresh()
+    const fixed = await host.addManual('ask', '买牛奶')
+    assert.equal(fixed.ok, true)
+    assert.equal(fixed.id, 'Q-2')
+    const saved = JSON.parse(await readFile(mePath, 'utf8'))
+    assert.deepEqual(saved.items.map(item => item.id), ['Q-1', 'Q-2'])
+  })
+})
+
+test('me.json 顶层不是对象：也当读不懂，不覆盖', async t => {
+  await withTemp(t, async dir => {
+    const mePath = join(dir, 'me.json')
+    const odd = '["不是 me.json 的结构"]\n'
+    await writeFile(mePath, odd, 'utf8')
+    const host = makeHost(makeCtx(), { ledgerPath: [], mePath })
+
+    await host.refresh()
+    assert.equal(host.view.hasError, true)
+    const added = await host.addManual('ask', '买牛奶')
+    assert.equal(added.ok, false)
+    assert.match(added.error, /读不懂/)
+    assert.equal(await readFile(mePath, 'utf8'), odd)
+  })
+})
+
 test('me.json 添加/完成/撤销/采纳建议直接改文件，不写事件', async t => {
   await withTemp(t, async dir => {
     const mePath = join(dir, 'me.json')

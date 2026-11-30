@@ -6,7 +6,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFile, mkdir, open, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -88,18 +88,38 @@ export function meFilePath() {
   return join(homedir(), '.katheryne', 'me.json')
 }
 
-/** 读一个 JSON 文件；不存在或坏了都返回 found:false。 */
+/**
+ * 读一个 JSON 文件。
+ * - 文件不存在：`{ found: false }`，调用方当空清单；
+ * - 文件在但读不懂（读失败或不是合法 JSON）：抛错，绝不伪装成空文件。
+ */
 export async function readJsonFile(path) {
+  let text
   try {
-    const text = await readFile(path, 'utf8')
+    text = await readFile(path, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { found: false, value: undefined }
+    throw error
+  }
+  try {
     return { found: true, value: JSON.parse(text) }
-  } catch {
-    return { found: false, value: undefined }
+  } catch (error) {
+    const wrapped = new Error(`JSON 读不懂：${error instanceof Error ? error.message : String(error)}`)
+    wrapped.code = 'EBADJSON'
+    wrapped.cause = error
+    throw wrapped
   }
 }
 
-/** 整份写 JSON（先建目录），末尾带换行。 */
+/** 原子写 JSON：先写同目录临时文件，再 rename 覆盖（先建目录），末尾带换行。 */
 export async function writeJsonFile(path, value) {
   await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+    await rename(tmp, path)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw error
+  }
 }

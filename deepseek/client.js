@@ -859,7 +859,16 @@ window.__ModuleLoader__.load({
 
       const groupMeta = group => {
         if (group.manual) {
-          return h('span', { className: 'kk-group-meta' }, '你手动加的，存在 ~/.katheryne/me.json')
+          const parts = []
+          if (group.error) {
+            parts.push(h('span', { key: 'error', className: 'kk-warn' }, group.error.message || '~/.katheryne/me.json 读不了'))
+          } else {
+            parts.push(h('span', { key: 'manual' }, '你手动加的，存在 ~/.katheryne/me.json'))
+          }
+          if (group.stateWarning) {
+            parts.push(h('span', { key: 'state', className: 'kk-warn' }, group.stateWarning))
+          }
+          return h('span', { className: 'kk-group-meta' }, parts)
         }
         const parts = []
         if (group.error) {
