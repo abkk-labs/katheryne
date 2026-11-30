@@ -1,0 +1,20 @@
+{
+  "name": "katheryne-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Katheryne 共用 MCP server：Claude 桌面版和 Codex 版都用这一份",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

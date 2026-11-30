@@ -1,0 +1,64 @@
+{
+  "manifest_version": "0.3",
+  "name": "katheryne",
+  "display_name": "Katheryne",
+  "version": "0.1.0",
+  "description": "把需要你本人处理的事（要问 / 回复、要你定、到时点头）整理成一张清单，在对话里点完成、忽略、采纳建议。",
+  "long_description": "Katheryne 读 ~/.katheryne/ 下的记账文件，把各个 AI 对话或脚本攒给你的事整理成一张清单。\n\n- 在对话里说「看看 Katheryne」或「有什么要我处理的」，Claude 会打开可点的清单；支持侧栏时会放到右侧。\n- 完成、忽略、采纳建议只往记账文件旁边的 events 文件追加一行，记账文件本身不改。\n- 手动添加的事写进 ~/.katheryne/me.json，Claude Code、DeepSeek Harness、Codex 版都看得到同一份。\n- 有新事项时发 macOS 系统通知（Claude 开着时）。\n\n规则见 https://github.com/abkk-labs/katheryne/blob/main/spec/README.md",
+  "author": {
+    "name": "abkk-labs",
+    "url": "https://github.com/abkk-labs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/abkk-labs/katheryne"
+  },
+  "homepage": "https://katheryne.pages.dev",
+  "support": "https://github.com/abkk-labs/katheryne/issues",
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": ["todo", "inbox", "checklist", "待办", "清单"],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js", "${user_config.ledgers}"],
+      "env": {
+        "KATHERYNE_NOTIFY": "${user_config.notify}",
+        "KATHERYNE_SIDEBAR": "${user_config.sidebar}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "katheryne_show", "description": "打开 Katheryne 清单" },
+    { "name": "katheryne_act", "description": "完成、忽略、采纳建议、撤销一条事项" },
+    { "name": "katheryne_add", "description": "手动加一条事项到 ~/.katheryne/me.json" },
+    { "name": "katheryne_reply", "description": "回复某一条的维护方（Claude 里会给出原文让你转发）" }
+  ],
+  "user_config": {
+    "ledgers": {
+      "type": "file",
+      "title": "记账文件",
+      "description": "要读的记账文件，可以选多份。不选就自动读 ~/.katheryne/ 下所有记账文件（me.json 总会读）。",
+      "multiple": true,
+      "required": false
+    },
+    "notify": {
+      "type": "boolean",
+      "title": "新事项发系统通知",
+      "description": "有新事项时发一条 macOS 通知；只在 Claude 开着时有效。",
+      "default": true
+    },
+    "sidebar": {
+      "type": "boolean",
+      "title": "清单放到侧栏",
+      "description": "打开清单时请 Claude 把它放到右侧栏；没有侧栏的账号会照常显示在对话里。",
+      "default": true
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin"],
+    "runtimes": { "node": ">=20.0.0" }
+  }
+}

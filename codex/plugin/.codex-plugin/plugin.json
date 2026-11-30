@@ -1,0 +1,32 @@
+{
+  "name": "katheryne",
+  "version": "0.1.0",
+  "description": "把需要你本人处理的事（要问 / 回复、要你定、到时点头）整理成一张清单，在对话旁边点完成、忽略、采纳建议。",
+  "author": {
+    "name": "abkk-labs",
+    "url": "https://github.com/abkk-labs"
+  },
+  "homepage": "https://katheryne.pages.dev",
+  "repository": "https://github.com/abkk-labs/katheryne",
+  "license": "MIT",
+  "keywords": ["todo", "inbox", "checklist", "待办", "清单"],
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Katheryne",
+    "shortDescription": "需要你本人处理的事，一张清单",
+    "longDescription": "Katheryne 读 ~/.katheryne/ 下的记账文件，把各个 AI 对话或脚本攒给你的事整理成一张清单：要问 / 回复、要你定、到时点头。可以在对话侧面板或左侧栏打开清单，点完成、忽略、采纳建议、回复；回复会用 codex queue 排进维护方的 Codex 会话。会话开始时报一行待办，有新事项时提醒。手动添加的事写进 ~/.katheryne/me.json，Claude Code、Claude 桌面、DeepSeek Harness 版共用。",
+    "developerName": "abkk-labs",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://katheryne.pages.dev",
+    "logo": "./assets/icon.png",
+    "defaultPrompt": [
+      "有什么要我本人处理的？",
+      "打开 Katheryne 清单",
+      "记一下：下周一前找财务确认发票抬头"
+    ],
+    "brandColor": "#22C55E"
+  }
+}

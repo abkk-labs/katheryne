@@ -1,0 +1,30 @@
+#!/bin/sh
+# 找一个 Node 运行时来跑插件里的脚本：先用 Codex 提供的，再用 ChatGPT.app 自带的，最后用系统里的。
+set -eu
+
+PATH="${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH
+
+codex_resources=
+case "${CODEX_CLI_PATH:-}" in
+  */*) codex_resources=${CODEX_CLI_PATH%/*} ;;
+esac
+
+for candidate in \
+  "${CODEX_MCP_NODE_PATH:-}" \
+  "${CODEX_ELECTRON_RESOURCES_PATH:-}/cua_node/bin/node" \
+  "$codex_resources/cua_node/bin/node" \
+  "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node" \
+  "${XDG_CACHE_HOME:-${HOME:-}/.cache}/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node"
+do
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    exec "$candidate" "$@"
+  fi
+done
+
+if node_path=$(command -v node 2>/dev/null); then
+  exec "$node_path" "$@"
+fi
+
+printf '%s\n' 'Katheryne 找不到 Node 运行时：请装 Node 20 以上，或更新 Codex。' >&2
+exit 127

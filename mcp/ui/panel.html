@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Katheryne</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #6e7781; --line: #d8dee4; --card: #f6f8fa;
+    --accent: #1a7f37; --warn: #9a6700; --warn-bg: #fff8c5; --danger: #cf222e; --new: #1a7f37;
+    --button: #ffffff; --button-hover: #f3f4f6;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+  :root[data-theme="dark"] {
+    --bg: #1e1e1e; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --card: #262626;
+    --accent: #3fb950; --warn: #d29922; --warn-bg: #3b2e0a; --danger: #f85149; --new: #3fb950;
+    --button: #2b2b2b; --button-hover: #333333;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1e1e1e; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --card: #262626;
+      --accent: #3fb950; --warn: #d29922; --warn-bg: #3b2e0a; --danger: #f85149; --new: #3fb950;
+      --button: #2b2b2b; --button-hover: #333333;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); }
+  #app { padding: 12px 14px 16px; }
+  button {
+    font: inherit; font-size: 13px; color: var(--fg); background: var(--button);
+    border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; cursor: pointer;
+  }
+  button:hover { background: var(--button-hover); }
+  button.primary { border-color: var(--accent); color: var(--accent); }
+  button.link { border: none; background: none; padding: 0; color: var(--muted); text-decoration: underline; }
+  button:disabled { opacity: .5; cursor: default; }
+  .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .band { font-weight: 600; flex: 1 1 auto; white-space: pre-wrap; }
+  .band.warn .oldest { color: var(--warn); }
+  .newline { margin-top: 6px; color: var(--new); }
+  .notice { margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: var(--card); color: var(--muted); }
+  .error { margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
+  .group { margin-top: 16px; }
+  .group h2 { font-size: 15px; margin: 0 0 4px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .group h2 .sub { font-size: 12px; font-weight: normal; color: var(--muted); }
+  h3 { font-size: 13px; color: var(--muted); margin: 12px 0 6px; font-weight: 600; }
+  .item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: var(--card); }
+  .head { display: flex; gap: 6px; align-items: baseline; cursor: pointer; }
+  .id { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .badge { font-size: 12px; color: var(--new); font-weight: 600; }
+  .wait { font-size: 12px; color: var(--muted); }
+  .wait.warn { color: var(--warn); }
+  .title { font-weight: 600; flex: 1; }
+  .fields { margin-top: 4px; }
+  .field { margin-top: 2px; }
+  .field .k { color: var(--muted); margin-right: 4px; }
+  .md p { margin: 2px 0; }
+  .forward { margin-top: 4px; padding: 6px 8px; border-left: 3px solid var(--line); white-space: pre-wrap; }
+  .forward.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .links a { margin-right: 10px; }
+  a { color: var(--accent); }
+  .actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .reply { margin-top: 6px; display: flex; gap: 6px; }
+  textarea, input, select {
+    font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px;
+  }
+  .reply textarea { flex: 1; min-height: 52px; resize: vertical; }
+  .done-row { display: flex; gap: 6px; align-items: baseline; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  .done-row .title { font-weight: normal; }
+  .done-row .note { color: var(--muted); font-size: 12px; }
+  .pending { font-size: 12px; color: var(--warn); }
+  .add { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .add input { flex: 1; min-width: 160px; }
+  .toast {
+    position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); max-width: 90%;
+    background: var(--fg); color: var(--bg); padding: 6px 12px; border-radius: 6px; font-size: 13px;
+    opacity: 0; transition: opacity .15s; pointer-events: none;
+  }
+  .toast.show { opacity: .92; }
+  .empty { color: var(--muted); margin-top: 12px; }
+</style>
+</head>
+<body>
+<div id="app"><div class="empty">正在读清单…</div></div>
+<div id="toast" class="toast"></div>
+<!--APP-->
+</body>
+</html>
