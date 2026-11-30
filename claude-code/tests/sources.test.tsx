@@ -164,6 +164,12 @@ test('手动添加：面板「＋」和 /katheryne add 都写进 ~/.katheryne/me
   expect(after.items.find((i: { id: string }) => i.id === 'Q-1').status).toBe('done')
   expect(fake.files[`${HOME}/.katheryne/me-events.jsonl`]).toBeUndefined()
   expect((await ui.findAll({ type: 'Button' })).some(x => String(x.props?.label) === '1. 找小王要上周的会议纪要')).toBe(false)
+  // 文件在但读不懂：不覆盖
+  fake.files[ME] = { text: '{"items": [', mtimeMs: NOW } as never
+  const r2 = (await $.command.run({ command: 'katheryne', args: 'add 问 再加一条' } as never)) as { text?: string }
+  expect(r2.text ?? '').not.toContain('已添加')
+  expect(String(fake.files[ME]?.text)).toBe('{"items": [')
+  expect(fake.toasts.some(x => /读不懂/.test(x))).toBe(true)
   await ui.unmount()
 })
 

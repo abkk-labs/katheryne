@@ -880,11 +880,22 @@ export function nextMineId(items: Record<string, unknown>[], kind: Kind): string
 async function writeMine($: EngineInterface, change: (items: Record<string, unknown>[], now: number) => Record<string, unknown>[]): Promise<boolean> {
   const path = absPath(await home($), ME_FILE)
   let cur: MineFile = { items: [] }
+  let text: string | undefined
   try {
-    const o = JSON.parse(await $.fs.read(path)) as Partial<MineFile>
-    cur = { ...o, items: Array.isArray(o.items) ? o.items : [] }
+    text = await $.fs.read(path)
   } catch {
-    cur = { items: [] }
+    text = undefined // 文件不存在：当空清单
+  }
+  if (text !== undefined) {
+    // 文件在但读不懂（比如另一个工具正写到一半）：不覆盖，免得把已有条目清掉
+    let o: Partial<MineFile>
+    try {
+      o = JSON.parse(text) as Partial<MineFile>
+    } catch {
+      $.ui.toast(`~/${ME_FILE} 现在读不懂，这次没改，免得覆盖掉已有的条目；稍后再试`)
+      return false
+    }
+    cur = { ...o, items: Array.isArray(o.items) ? o.items : [] }
   }
   const now = await $.clock.now()
   const items = change(cur.items, now).filter(i => {
