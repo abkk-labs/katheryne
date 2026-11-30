@@ -281,13 +281,33 @@ test('记账文件还没有：提示；全部办完：空状态一句话', async
   await ui.unmount()
 })
 
-test('记账文件条目的「回复」：复制这句话；提示用文件里写的维护者', async ($, on) => {
+test('没写 ownerSession 的「回复」：也展开输入框，回车写一行 reply 事件，不复制', async ($, on) => {
   const { clock, fake } = setup(on, { store: STORE })
   fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
   const ui = await open($, clock)
   await ui.press({ key: 'reply-f-acme-Q-3' })
-  expect(fake.copies).toEqual(['关于 Q-3（找设计：确认首页配色）：'])
-  expect(fake.toasts.some(x => /去记账对话里粘贴/.test(x))).toBe(true)
+  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '设计说选第二套' })
+  const ev = fake.files[LEDGER_EVENTS]?.text.trim().split('\n').map(l => JSON.parse(l)).pop()
+  expect(ev).toEqual({ id: 'Q-3', action: 'reply', at: new Date(NOW).toISOString(), note: '设计说选第二套' })
+  expect(fake.sends.length).toBe(0)
+  expect(fake.copies.length).toBe(0)
+  expect(fake.toasts.some(x => /已记下，记账对话下次同步时会看到/.test(x))).toBe(true)
+  // 回复不改状态：这一条还挂着
+  expect(await ui.find({ key: 'reply-f-acme-Q-3' })).toBeDefined()
+  expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('回复写不进事件文件：复制原文，输入框保留', async ($, on) => {
+  const { clock, fake } = setup(on, { store: STORE })
+  fake.files[LEDGER_JSON] = { text: JSON.stringify(LEDGER), mtimeMs: NOW - 1000 }
+  fake.failWrite = /-events\.jsonl$/
+  const ui = await open($, clock)
+  await ui.press({ key: 'reply-f-acme-Q-3' })
+  await ui.input({ key: 'reply-input-f-acme-Q-3', text: '先放一放' })
+  expect(fake.copies).toEqual(['关于 Q-3（找设计：确认首页配色）：先放一放'])
+  expect(fake.toasts.some(x => /没写进记账文件.*去记账对话里粘贴/.test(x))).toBe(true)
+  expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -325,13 +345,14 @@ test('写了 ownerSession：点「回复」展开输入框，回车直接发给�
   expect(input?.props?.value).toBeUndefined()
   await ui.input({ key: 'reply-input-f-acme-Q-3', text: '设计说选第二套' })
   expect(fake.sends).toEqual([{ to: 'local_ledger-owner', text: '关于 Q-3（找设计：确认首页配色）：设计说选第二套' }])
+  expect(fake.files[LEDGER_EVENTS]?.text).toMatch(/"action":"reply".*"note":"设计说选第二套"/)
   expect(fake.toasts.some(x => /已发给记账对话/.test(x))).toBe(true)
   expect(fake.copies.length).toBe(0)
   expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeUndefined()
   await ui.unmount()
 })
 
-test('回复发不出去：自动复制，提示失败原因', async ($, on) => {
+test('回复直接发不出去：事件已写，不复制，提示下次同步', async ($, on) => {
   const { clock, fake } = setup(on, { store: STORE })
   fake.files[LEDGER_JSON] = { text: JSON.stringify({ ...LEDGER, ownerSession: 'local_ledger-owner' }), mtimeMs: NOW - 1000 }
   fake.sendResult = { isDelivered: false, reason: '会话没在运行' }
@@ -339,9 +360,10 @@ test('回复发不出去：自动复制，提示失败原因', async ($, on) => 
   await ui.press({ key: 'reply-f-acme-Q-3' })
   await ui.input({ key: 'reply-input-f-acme-Q-3', text: '先放一放' })
   expect(fake.sends.length).toBe(1)
-  expect(fake.copies).toEqual(['关于 Q-3（找设计：确认首页配色）：先放一放'])
-  expect(fake.toasts.some(x => /没发出去（会话没在运行）.*去记账对话里粘贴/.test(x))).toBe(true)
-  expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeDefined()
+  expect(fake.files[LEDGER_EVENTS]?.text).toMatch(/"action":"reply".*"note":"先放一放"/)
+  expect(fake.copies.length).toBe(0)
+  expect(fake.toasts.some(x => /已记下，记账对话下次同步时会看到/.test(x))).toBe(true)
+  expect(await ui.find({ key: 'reply-input-f-acme-Q-3' })).toBeUndefined()
   await ui.unmount()
 })
 

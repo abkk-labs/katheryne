@@ -1528,27 +1528,31 @@ export const register: Register = on => {
     const fileOf = (v: View) => (v.origin.type === 'file' ? fileList.find(x => x.key === (v.origin as { key: string }).key) : undefined)
     const ownerName = (v: View) => fileOf(v)?.owner ?? '维护这份清单的对话'
     const replyHint = (v: View) => `已复制，去${ownerName(v)}里粘贴`
-    // 回复直接发给维护这份文件的会话；发不出去就复制，文字不丢
-    const sendReply = async (v: View, text: string) => {
-      const body = text.trim()
-      if (!body) return
-      const to = fileOf(v)?.ownerSession
-      let reason = '记账文件里没写 ownerSession'
+    // 回复（spec 第 3 节）：先写一行 reply 事件，写进去就算送到；有 ownerSession 再直接发一份，让维护方马上看到
+    const sendReply = async (v: View, said: string) => {
+      const note = clip(said.trim(), 2000)
+      if (!note) return
+      const f = fileOf(v)
+      if (!f) return
+      const body = `关于 ${v.id}（${v.title}）：${note}`
+      try {
+        await appendEvent($, eventsPathOf(f.path), { id: v.id, action: 'reply', at: new Date(await $.clock.now()).toISOString(), note })
+      } catch {
+        const c = await $.ui.copy({ text: body, surface: e.surface })
+        $.ui.toast(`没写进记账文件。${c.isCopied ? replyHint(v) : '复制也失败了'}`)
+        return
+      }
+      await update($, replyFor, () => '')
+      const to = f.ownerSession
       if (to) {
         try {
           const r = await $.session.send({ to, text: body })
-          if (r.isDelivered) {
-            $.ui.toast(`已发给${ownerName(v)}`)
-            await update($, replyFor, () => '')
-            return
-          }
-          reason = r.reason
-        } catch (err) {
-          reason = String(err).slice(0, 80)
+          if (r.isDelivered) return $.ui.toast(`已发给${ownerName(v)}`)
+        } catch {
+          // 事件已经写了，维护方会读到
         }
       }
-      const c = await $.ui.copy({ text: body, surface: e.surface })
-      $.ui.toast(`没发出去（${clip(reason, 60)}）。${c.isCopied ? replyHint(v) : '复制也失败了'}`)
+      $.ui.toast(`已记下，${ownerName(v)}下次同步时会看到`)
     }
 
     const adopt = async (v: View, sug: string) => {
@@ -1617,11 +1621,8 @@ export const register: Register = on => {
         label: '回复',
         run: async () => {
           if (!fileKey) return $.prompt.fill({ text: replyText, mode: 'insert' })
-          // 记账文件写了维护它的会话：在这一条下面展开输入框，回车直接发过去
-          if (fileOf(v)?.ownerSession) return update($, replyFor, cur => (cur === v.key ? '' : v.key))
-          // 没写：复制这句话，去那边粘贴
-          const r = await $.ui.copy({ text: replyText, surface: e.surface })
-          $.ui.toast(r.isCopied ? replyHint(v) : '复制失败')
+          // 记账文件的条目：在这一条下面展开输入框，回车写进事件文件（有 ownerSession 时同时发过去）
+          return update($, replyFor, cur => (cur === v.key ? '' : v.key))
         },
       })
       if (isOpenDetail && v.kind === 'ask' && chat && !chat.manual && fwd) {
@@ -1713,7 +1714,7 @@ export const register: Register = on => {
                   placeholder={`写给${ownerName(v)}，回车发送`}
                   submitLabel="发送"
                   autoFocus
-                  onSubmit={value => sendReply(v, value.trim() ? replyText + value.trim() : '')}
+                  onSubmit={value => sendReply(v, value)}
                 />
               </Box>
             )}
