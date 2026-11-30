@@ -1,14 +1,197 @@
-# Katheryne · DeepSeek Harness 版（待做）
+# Katheryne · DeepSeek Harness 版
 
-给在 DeepSeek Harness（dsh）里做这个版本的 AI：
+把需要你本人处理的事（要问 / 回复、要你定、到时点头）整理成一张清单，常驻在 dsh 网页界面里。
 
-1. 先读 `../spec/README.md`，那是唯一的规则正本。参考实现是 `../claude-code/`（Claude Code 插件，TypeScript）。
-2. 先查清 dsh 现在能扩展什么。已知（第三方资料，未核实）：插件基于 Cordis，网页界面能加右侧栏面板、输入框旁按钮、对话标题栏元素、设置页；支持 MCP；还在开发者预览，可能有不兼容改动。没查到能弹提示、能在输入框上方放常驻一行。把核实后的能力写在本文件「宿主能力」一节，附出处。
-3. 按 dsh 能做到的样子实现。做不到的，在本文件写明用什么代替（比如没有弹提示就只在面板标「新」）。
-4. 用 `../spec/fixtures/` 验收：结果和 `expected.json` 一致。
-5. 只改 `deepseek/` 这个文件夹。觉得 spec 要改，提出来，不要自己改 spec 或别的文件夹。
-6. 版本号自己管；写明适配的 dsh 版本。
+- 规则正本：`../spec/README.md`。这个文件夹只实现，不改规则。
+- 适配版本：**DeepSeek Harness `0.2.2-rc.5`**（Desktop profile `desktop`，Cordis `4.1.0`）。
+- 状态：宿主能力已核对；方案已确认，开始实现。
 
 ## 宿主能力
 
-（待填）
+核对方法：读**本机已安装的** `0.2.2-rc.5` 的文档和源码，不靠记忆。
+
+下面出现的路径：
+
+- `$DSH_INSTALL_DIR/docs/...`：安装包里的官方文档，本机是
+  `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/docs/...`。
+- `packages/...`：上游仓库 `deepseek-ai/deepseek-harness` 的源码目录；本机对应
+  `$DSH_INSTALL_DIR/node_modules/@deepseek-ai/<包名>/`，包名与目录的对应关系写在各自 `package.json` 的 `repository.directory`。
+
+### 1. 能不能在网页界面加常驻面板（右侧栏等）
+
+**能。** 右侧栏（right sidebar）就是每个会话一个的停靠面，可以注册自己的 tab 类型和内容：
+
+- 注册 tab 类型：`ctx.sidebarRightTabs.register({ id, kind, title, guide?, ... })`；
+- 注册 tab 内容：`ctx.slots.register({ name: 'sidebar.right.pane.tab', key: <tab 类型 id> }, Body)`；
+- 打开/前置：`ctx.sidebarRight.openTab('<kind>')`，已经开着时聚焦，侧栏收起时会展开。
+
+出处：
+
+- `$DSH_INSTALL_DIR/docs/subsystems/sidebar-right.md`，Position and ownership、Extension seats、`ctx.sidebarRight` 三节。
+- `packages/client/ui-sidebar-right/src/client/contract/slots.ts` 第 5、59 行（`sidebar.right.pane.tab` 是 tab 内容的注册口）。
+- `packages/client/ui-sidebar-right/src/client/index.ts` 第 246 行（声明 `sidebar.right.pane.tab` 为 keyed/session），第 290 行（官方 guide tab 自己也是这么注册的）。
+- `packages/bundle/web-app/cordis.patch.yml` 里默认挂载了 `ui-sidebar-right`。
+
+**限制**：右侧栏是用户可开合的，不能强制“永远显示”。每个会话的布局 dsh 会保存在 localStorage，用户开着就一直开着；关掉后从输入框上方横条或右侧栏的引导页再打开。
+
+另外还有两个常驻位置，但不是“对话旁边”，本版不采用：
+
+- `shell.bottom`：整个窗口底部的一条常驻区（`packages/client/ui-layout/src/client/index.ts`）。
+- `shell.overlay`：整个窗口最上层的浮动层（见第 3 条）。
+
+### 2. 能不能在输入框附近常驻一行提示
+
+**能。** `conversation.input.dock` 就是“输入框卡片上方的全宽条目”，`list`、会话作用域，一条会话一直在就一直在：
+
+- `packages/client/ui-conversation/src/client/contract/slots.ts` 第 305 行：`'conversation.input.dock': { kind: 'list'; scope: 'session'; owner: InputZone }`，注释写的是 *Full-width entries above the composer card*。
+- `docs/subsystems/slots.md` 的 Conversation hierarchy 里也能看到 `conversation.input.dock`。
+- 同一份 contract 里还有一个 `conversation.composer.dock`，是“输入框卡片下方”的条目；本版不用。
+
+**限制**：它只在有会话时渲染（session scope），没有会话时本来也没有输入框，不显示是对的。
+
+### 3. 能不能弹提示 / 通知
+
+**页面内提示能；系统级通知没有。**
+
+- `shell.overlay` 是窗口级浮动层，官方文档原话是“a badge, a toast stack or a status pill all belong here”，条目自己控制要不要接收鼠标事件：`packages/client/ui-layout/src/client/index.ts` 第 107 行。
+- 已经有现成的共享 Toast：`ctx.contextMenus.notify(text, success, action?)`，可以带一个文字动作；对应包默认挂载在 Web 组合里：`packages/client/ui-context-menu/README.md`（Register actions 一节），`packages/bundle/web-app/cordis.patch.yml` 的 `ui-context-menu` 行。
+- 输入框内也能出一条 notice：`SessionInput.notify(level, text)`，见 `packages/client/ui-conversation/src/client/contract/input.ts`（`SessionInput` 的 `notify` 方法）。它更贴近“命令结果/业务回执”，不覆盖整个界面。
+
+**系统通知**（macOS 通知中心、浏览器 `Notification`）：在已安装版本的文档和插件 API 里没有找到对应能力，也没有找到官方插件用它。本版用**页面内 Toast** 代替：不点开也能看到，但关掉页面就没有历史记录。
+
+### 4. 能不能定时执行（每 15 秒检查一次文件）
+
+**能。** Host 插件用 `ctx.interval(callback, delay)`，15 秒一次，插件卸载时自动清理：
+
+- `@deepseek-ai/cordis-plugin-timer/README.md`：`ctx.interval(callback, delay)`，Timer handles 注册在当前 fiber 上，dispose 时清掉。
+- `packages/bundle/base/cordis.patch.yml` 的 `timer` 行默认挂载了 `@deepseek-ai/cordis-plugin-timer`，Desktop profile 里本来就有。
+
+**限制**：dsh 的 `schedule` 子系统是给用户建“定时任务/提醒”的（`docs/subsystems/schedule.md`），不是插件内部定时器；本版用 timer 服务，不往用户的定时任务列表里塞东西。
+
+### 5. 能不能读本机文件、往文件末尾追加一行
+
+**能。**
+
+- Host 插件（`index.js`）是 Node ESM，直接用 `node:fs/promises`：`readFile` / `stat` / `appendFile(path, line, { flag: 'a' })`。官方 cookbook 的插件示例也直接 `import { readFile } from 'node:fs/promises'`：`docs/cookbook/adding-a-tool.md`。
+- dsh 也有 `ctx.fs` 服务（`docs/subsystems/filesystem.md`），但它的写原语是 `writeText` / `editText`（整份写/替换），**没有 append**。所以事件文件用 Node 的 `appendFile`，保证只追加。
+- Host 插件跑在 dsh 主进程里，按当前用户权限读写；`docs/subsystems/sandbox.md` 的沙箱约束的是子进程/工具调用，不拦 Host 插件代码。因此本版代码只碰两处：配置的记账文件（只读）和它旁边的 `<文件名>-events.jsonl`（只 append）。
+
+### 6. 能不能给另一个对话 / 会话发消息
+
+**能，但只对 dsh 自己的会话。** Host 侧有：
+
+```ts
+ctx.sessionController.prompt({
+  requestId, sessionId, mode: 'queue',
+  content: [{ type: 'text', text }],
+}, signal)
+```
+
+它会先确认/恢复目标会话，再把一条用户消息投进目标 Agent 的 inbox（`mode: 'steer'` 可打断当前轮）。
+
+出处：
+
+- `packages/api/session-controller/src/index.ts` 第 179 行：`super(ctx, 'sessionController', { namespace: 'session' })`；第 467 行：`@Remote('prompt')`，注释是 *Admit one prompt after explicitly resuming its Session*。
+- `packages/api/session-controller/src/types.ts` 第 324 行：`SessionPromptRequest` 的字段。
+
+**限制**：
+
+- 目标必须是 dsh 会话 id。Claude Code 那边的 `local_…` / `ownerSession` 发不过去，只能复制。
+- 发消息会真的在对方会话里开/排一轮对话，不是静默通知。
+- 没有“只提醒、不产生对话”的 API。
+
+### 7. 能不能复制到剪贴板
+
+**能。** Web 界面里就是浏览器的 `navigator.clipboard.writeText(text)`；dsh 自己的客户端插件已经在用：
+
+- `packages/client/ui-open-in-app/src/client/context-menus.tsx` 第 99、133、197 行（`navigator.clipboard.writeText`）。
+- `packages/client/ui-file-actions/src/client/files.ts` 第 88 行（`navigator.clipboard.write`，复制图片）。
+
+**限制**：需要安全上下文和用户手势；本机 `http://127.0.0.1:<port>` 属于安全上下文。写失败时界面会把要复制的文字显示出来，让用户手动复制。
+
+### 8. 插件怎么写、怎么安装、适配哪个 dsh 版本
+
+**写法**：一个本地 bundle 包，两半：
+
+- Host 半：`index.js` 导出 `apply(ctx, config)`；`cordis.patch.yml` 用 `insert:` 插入一行；
+- Client 半：`package.json` 里声明 `dsh.client`（`platform: 'web'`、`immediately: true`、`inject`）和 `exports['./client']`；`client.js` 用 `window.__ModuleLoader__.load({ id, factory(require) { ... } })` 注册 slot。
+- 还要有 `locale/*.json` 的 `meta.title` / `meta.description` / `meta.detail`、`icon.svg`、详情文档。
+
+出处：
+
+- `skills/dsh-doc/references/host-plugin.md`（bundle manifest、patch、显示元数据、安装）。
+- `skills/dsh-doc/references/ui-plugin.md`（Web 客户端模块、slot 注册、资源清理）。
+- `skills/dsh-doc/references/plugin-development.md`（完整的交付/安装流程）。
+- 模板：`skills/dsh-doc/templates/decoration/`（`package.json`、`cordis.patch.yml`、`index.js`、`client.js`、`locale/`）。
+
+**安装**：把 `deepseek/` 作为本地 bundle 安装——在 dsh 的 **Plugins → Add plugin** 里选这个目录；如果宿主暴露 `plugin_manager` 工具，也可以 `install_bundle` 指向这个目录。不要手改 profile 的 `package.json` / `cordis.patch.yml`，安装器会写。
+
+**适配版本**：`0.2.2-rc.5`（`$DSH_INSTALL_DIR/package.json` 的 `version`），Cordis `4.1.0`。dsh 还在预览期，slot 名、服务名、包路径都可能变；升级 dsh 后要重新按对应版本的文档核对一遍。
+
+## 实现方案（已确认）
+
+### 对应 spec 第 4 节：显示规则
+
+- **面板**：在右侧栏注册一个 `katheryne` tab。分三组：`要问 / 回复`、`要你定`、`到时点头`，再加一组 `最近已办完`。每条默认展开，点标题收起/展开；收起也算看过（见第 5 节）。
+- **数目**：只算 `open` 且没有被本地标记的。横条按 spec 的顺序：`要你定 N · 要问 N · 到时 N`，为 0 的类别不写。
+- **已等 N 天**：`floor((现在 − since) / 24 小时)`；`since` 没写就用 `createdAt`；都没有就从这个界面第一次读到它开始记，之后不变。只在「要问」的条目上显示「已等 N 天」；≥3 天用警告色。横条的「最久等」算所有类别。
+- **最近已办完**：`done` 的条目 + 本地标记的条目，按办完时间倒序；默认显示最近 5 条，可以「展开全部」。本地标记的显示「等记账对话同步」。
+- **记账文件正在写**：读到坏 JSON 且文件 30 秒内刚改过，继续用上一次成功读到的内容，不报错；超过 30 秒还是坏才报错。`updatedAt` 超过 24 小时没变，面板上提示「可能没在同步」。
+- **字段**：没写的不显示、不留空行；背景按 Markdown 全文显示；链接只认 `http(s)://`，没写 label 用域名；不写死任何文档名、人名、平台名。
+- **没配置记账文件**：面板显示一句引导「先在插件配置里填记账文件路径」，不显示任何假清单；横条整行不显示。
+
+### 对应 spec 第 5 节：新事项
+
+- 第一次运行：把当时已有的条目全部记为「见过」，不提醒。
+- 之后每次 15 秒重读：没见过的 `open` 条目就是新事项；提醒一次，界面标「新」，最多留 24 小时。
+- 提醒文字：一条 `Katheryne 新事项（<类别>）：<标题>　来自<owner>`；多条 `Katheryne 新增 N 条：标题、标题、标题…`。
+- 用户点开/收起这一条、或点横条/提示上的「知道了」，就算看过；「知道了」一次清掉当前所有「新」。
+- 撤销后重新变成 `open` 的条目不算新（之前见过）。
+- 新事项用页面内 Toast 提醒（dsh 没有系统通知）；同时横条上写标题 + 「知道了」，面板里标「新」。
+
+### 对应 spec 第 6 节：常驻提示
+
+- 位置：`conversation.input.dock`，输入框上方一整行。
+- 内容：`Katheryne  要你定 N · 要问 N · 到时 N  最久等 N 天  › 打开`；为 0 的类别不写，全为 0 时整行不显示。
+- 最久等 ≥3 天用警告色。
+- 有新事项时加标题和「知道了」。
+- 「打开」调用 `ctx.sidebarRight.openTab('katheryne')`：面板已经开着就聚焦，侧栏收着就展开，被别的 tab 盖住就切回来。
+- 没配置 `ledgerPath` 时整行不显示（面板里有引导）。
+- 读文件出错时横条显示一行警告（带「打开」），不假装一切正常。
+
+### dsh 做不到、以及用什么代替
+
+| 做不到 | 代替 |
+|---|---|
+| 系统级通知（通知中心） | 页面内 Toast（`ctx.contextMenus.notify`，共享 Toast）+ 面板「新」标记 + 横条标题 |
+| 强制右侧栏一直展开 | 横条「打开」一键展开；右侧栏引导页也放一个入口；dsh 会保存每个会话的布局，开着就一直在 |
+| 给 Claude Code 的 `local_…` 会话直接发消息 | 复制消息文字到剪贴板，提示去 `<owner>` 那里粘贴 |
+| `ctx.fs` 的 append | Host 用 `node:fs/promises.appendFile(..., { flag: 'a' })`，只追加 |
+
+### 数据与只读保证
+
+- 记账文件：**只读**。打开时只 `readFile` / `stat`。
+- 事件文件：`<记账文件名去掉 .json>-events.jsonl`，用 `appendFile` 追加一整行 JSON，不改不删已有内容。写失败就不标记、提示重试。
+- 本地状态（见过哪些 id、第一次读到的时间、本地标记、「新」的过期时间）另存到 `$DSH_HOME/katheryne/state-<路径哈希>.json`，不写进记账文件。
+- 记账文件**不设默认值**：插件配置的 `ledgerPath` 默认为空。为空时面板显示一句引导「先在插件配置里填记账文件路径」，横条不显示；填了才读。事件文件自动放在它旁边。
+
+### 验收
+
+- `deepseek/test/` 里放可重复跑的测试：只用 `spec/fixtures/` 和临时目录，不读写 `~/.claude/kk-todo/`。
+- 按 `expected.json` 的三步走：首次读 → 点「采纳建议」→ 再读 ledger-2；逐字段比对。
+- 额外测：记账文件字节不变、事件只追加、写失败不标记、坏 JSON 30 秒、`since` 缺失、24 小时「新」过期、撤销。
+- 命令：`node --test deepseek/test/`。
+
+### 这一版不做
+
+- 手动添加事项（spec 没有；Claude Code 版有，是那个宿主的额外功能）。
+- 从对话自动抽取事项（spec 没有）。
+- 改 `spec/` 或 `claude-code/` 的任何文件。
+
+## 已确认的决定
+
+1. 面板放**右侧栏 tab**（点「打开」或右侧栏引导页进入，不强制每次自动弹开）。
+2. 记账文件**不设默认值**；`ledgerPath` 默认空，没配置时面板显示引导、横条不显示。
+3. dsh 没有系统通知，用**页面内 Toast** 代替。
+4. 回复只对 dsh 会话 id 有效；`ownerSession` 是 Claude 的 `local_…` 时自动退化为复制。
+5. 这一版**不做手动添加**，只读记账文件。
