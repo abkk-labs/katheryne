@@ -13,9 +13,12 @@ import {
   eventsPathOf,
   expandHome,
   loadStateFile,
+  meFilePath,
+  readJsonFile,
   readLedger,
   saveStateFile,
   statePathOf,
+  writeJsonFile,
 } from '../src/io.js'
 
 test('事件文件路径：去掉 .json，加 -events.jsonl', () => {
@@ -113,4 +116,16 @@ test('readLedger 只读，返回内容和 mtime', async t => {
   assert.equal(read.text, text)
   assert.ok(read.mtimeMs > 0)
   assert.equal(await readFile(path, 'utf8'), text)
+})
+
+test('me.json 固定路径 + 读写；不存在时 found:false', async t => {
+  assert.equal(meFilePath(), join(homedir(), '.katheryne', 'me.json'))
+
+  const dir = await mkdtemp(join(tmpdir(), 'katheryne-io-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'nested', 'me.json')
+
+  assert.deepEqual(await readJsonFile(path), { found: false, value: undefined })
+  await writeJsonFile(path, { owner: '我自己', items: [] })
+  assert.deepEqual(await readJsonFile(path), { found: true, value: { owner: '我自己', items: [] } })
 })

@@ -96,8 +96,10 @@ window.__ModuleLoader__.load({
     }
 
     function maybeNotify(view) {
-      if (!view || !view.configured) return
-      const ids = Array.isArray(view.newItems) ? view.newItems : []
+      if (!view) return
+      const ids = Array.isArray(view.newItemUids)
+        ? view.newItemUids
+        : Array.isArray(view.newItems) ? view.newItems : []
       if (ids.length === 0 || !view.notice) return
       // 每个新条目只在这个页面弹一次；只 ack 掉其中一条时不要为剩下的再弹。
       if (ids.every(id => notifiedNew.has(id))) return
@@ -129,17 +131,22 @@ window.__ModuleLoader__.load({
       return refreshPromise
     }
 
-    async function act(id, action) {
+    async function act(source, id, action) {
       try {
-        const data = await call('action', { id, action })
+        const data = await call('action', { source, id, action })
         if (data.view) store.set({ ...data.view, loading: false, bridgeError: null })
         if (!data.ok) {
           toast(data.error || '操作失败', false)
           return
         }
+        if (data.manual) {
+          if (data.message) toast(data.message, true)
+          if (data.warning) toast(data.warning, false)
+          return
+        }
         if (data.message) {
           let text = data.message
-          const owner = data.view?.owner
+          const owner = data.owner || data.view?.owner
           if (action === 'adopt') {
             if (data.sent === true) {
               text += `，已告诉${owner || '维护方'}`
@@ -156,12 +163,33 @@ window.__ModuleLoader__.load({
       }
     }
 
-    async function ack(id) {
+    async function ack(source, id) {
       try {
-        const data = await call('action', { id, action: 'ack' })
+        const data = await call('action', { source, id, action: 'ack' })
         if (data.view) store.set({ ...data.view, loading: false, bridgeError: null })
       } catch {
         // 标记看过了失败不打扰用户；下次轮询还会在。
+      }
+    }
+
+    async function addManual(kind, title) {
+      const body = (title || '').trim()
+      if (!body) {
+        toast('先写一句话', false)
+        return false
+      }
+      try {
+        const data = await call('add', { kind, title: body })
+        if (data.view) store.set({ ...data.view, loading: false, bridgeError: null })
+        if (!data.ok) {
+          toast(data.error || '添加失败', false)
+          return false
+        }
+        if (data.message) toast(data.message, true)
+        return true
+      } catch (error) {
+        toast(`添加失败：${messageOf(error)}`, false)
+        return false
       }
     }
 
@@ -205,7 +233,7 @@ window.__ModuleLoader__.load({
         return false
       }
       try {
-        const data = await call('reply', { id: item.id, text: body })
+        const data = await call('reply', { source: item.sourceKey, id: item.id, text: body })
         if (!data.ok) {
           toast(data.error || '发送失败', false)
           return false
@@ -418,6 +446,39 @@ window.__ModuleLoader__.load({
 }
 .kk-panel * { box-sizing: border-box; }
 .kk-panel-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.kk-add-btn {
+  margin-left: auto;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-brand-primary);
+  padding: 1px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.kk-add-btn:hover { background: var(--dsw-alias-bg-layer-2); }
+.kk-add { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; }
+.kk-add select, .kk-add input {
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 3px 6px;
+}
+.kk-add input { flex: 1 1 auto; min-width: 0; }
+.kk-add input:focus, .kk-add select:focus { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
+.kk-group { margin-top: 18px; border-top: 1px solid var(--dsw-alias-border-l1); padding-top: 10px; }
+.kk-group-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.kk-group-title { font-size: 14px; line-height: 22px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.kk-group-meta { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.kk-group-doc { margin-left: auto; font-size: 11px; }
+.kk-group-doc a { color: var(--dsw-alias-brand-primary); text-decoration: none; }
+.kk-group-doc a:hover { text-decoration: underline; }
+.kk-group-empty { margin: 4px 0 0; }
 .kk-panel-title { margin: 0; font-size: 15px; line-height: 24px; font-weight: 600; }
 .kk-panel-summary { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
 .kk-panel-doc { margin-left: auto; font-size: 12px; }
@@ -514,10 +575,11 @@ window.__ModuleLoader__.load({
 
     function Band() {
       const snapshot = useSnapshot()
-      if (snapshot.loading || !snapshot.configured) return null
+      if (snapshot.loading) return null
       const band = snapshot.band || {}
       const counts = snapshot.counts || { ask: 0, decide: 0, later: 0 }
-      const hasError = Boolean(snapshot.error)
+      const errors = Array.isArray(snapshot.errors) ? snapshot.errors : []
+      const hasError = snapshot.hasError === true || errors.length > 0
       if (!band.visible && !hasError) return null
       const children = [
         h('span', { key: 'brand', className: 'kk-band-brand' }, 'Katheryne'),
@@ -542,8 +604,8 @@ window.__ModuleLoader__.load({
         children.push(h('span', {
           key: 'error',
           className: 'kk-warn',
-          title: snapshot.error?.message || '',
-        }, errorShort(snapshot.error)))
+          title: errors[0]?.message || '',
+        }, errorShort(errors[0])))
       }
       children.push(h('span', { key: 'chevron', className: 'kk-dim' }, '›'))
       children.push(h('button', {
@@ -650,13 +712,26 @@ window.__ModuleLoader__.load({
             ? h('button', {
               type: 'button',
               className: 'kk-action',
-              onClick: () => onToggleForward(item.id),
+              onClick: () => onToggleForward(item.uid),
             }, forwardOpen ? '收起全文' : '展开全文')
             : null)
         : null
 
       const actions = []
-      if (item.syncPending) {
+      if (item.manual) {
+        if (item.status === 'open') {
+          if (item.kind === 'ask' && item.forward) {
+            actions.push(actionButton('copy', '复制转发', () => onCopyForward(item)))
+          }
+          if (item.kind === 'decide' && item.suggestion) {
+            actions.push(actionButton('adopt', '采纳建议', () => onAct(item, 'adopt'), 'success'))
+          }
+          actions.push(actionButton('done', '完成', () => onAct(item, 'done'), 'success'))
+          actions.push(actionButton('dismiss', '忽略', () => onAct(item, 'dismiss'), 'quiet'))
+        } else if (item.status === 'done') {
+          actions.push(actionButton('undo', '撤销', () => onAct(item, 'undo')))
+        }
+      } else if (item.syncPending) {
         actions.push(actionButton('undo', '撤销', () => onAct(item, 'undo')))
       } else if (item.status === 'open') {
         if (item.kind === 'ask' && item.forward) {
@@ -667,7 +742,7 @@ window.__ModuleLoader__.load({
         }
         actions.push(actionButton('done', '完成', () => onAct(item, 'done'), 'success'))
         actions.push(actionButton('dismiss', '忽略', () => onAct(item, 'dismiss'), 'quiet'))
-        if (item.kind === 'ask') {
+        if (item.kind === 'ask' && item.canReply !== false) {
           actions.push(actionButton('reply', '回复', () => onReply(item)))
         }
       }
@@ -704,36 +779,39 @@ window.__ModuleLoader__.load({
       const snapshot = useSnapshot()
       const [collapsed, setCollapsed] = React.useState(() => new Set())
       const [forwardOpen, setForwardOpen] = React.useState(() => new Set())
-      const [showAllDone, setShowAllDone] = React.useState(false)
+      const [doneOpen, setDoneOpen] = React.useState(() => new Set())
       const [replyFor, setReplyFor] = React.useState(null)
       const [replyText, setReplyText] = React.useState('')
+      const [addOpen, setAddOpen] = React.useState(false)
+      const [addKind, setAddKind] = React.useState('ask')
+      const [addTitle, setAddTitle] = React.useState('')
 
       const toggle = item => {
         setCollapsed(previous => {
           const next = new Set(previous)
-          if (next.has(item.id)) next.delete(item.id)
-          else next.add(item.id)
+          if (next.has(item.uid)) next.delete(item.uid)
+          else next.add(item.uid)
           return next
         })
-        if (item.isNew) void ack(item.id)
+        if (item.isNew) void ack(item.sourceKey, item.id)
       }
 
-      const toggleForward = id => {
+      const toggleForward = uid => {
         setForwardOpen(previous => {
           const next = new Set(previous)
-          if (next.has(id)) next.delete(id)
-          else next.add(id)
+          if (next.has(uid)) next.delete(uid)
+          else next.add(uid)
           return next
         })
       }
 
       const startReply = item => {
-        if (replyFor === item.id) {
+        if (replyFor === item.uid) {
           setReplyFor(null)
           setReplyText('')
           return
         }
-        setReplyFor(item.id)
+        setReplyFor(item.uid)
         setReplyText('')
       }
 
@@ -750,16 +828,28 @@ window.__ModuleLoader__.load({
         toast(copied ? `已复制 ${item.id} 的转发文字` : '复制失败', copied)
       }
 
+      const submitAdd = async () => {
+        if (!addTitle.trim()) {
+          toast('先写一句话', false)
+          return
+        }
+        const ok = await addManual(addKind, addTitle)
+        if (ok) {
+          setAddOpen(false)
+          setAddTitle('')
+        }
+      }
+
       const renderItem = item => h(ItemCard, {
-        key: item.id,
+        key: item.uid,
         item,
-        collapsed: collapsed.has(item.id),
-        forwardOpen: forwardOpen.has(item.id),
-        replyFor: replyFor === item.id,
+        collapsed: collapsed.has(item.uid),
+        forwardOpen: forwardOpen.has(item.uid),
+        replyFor: replyFor === item.uid,
         replyText,
         onToggle: toggle,
         onToggleForward: toggleForward,
-        onAct: (target, action) => { void act(target.id, action) },
+        onAct: (target, action) => { void act(target.sourceKey, target.id, action) },
         onReply: startReply,
         onReplyText: setReplyText,
         onSubmitReply: submitReply,
@@ -767,104 +857,157 @@ window.__ModuleLoader__.load({
         onCopyForward: copyForward,
       })
 
+      const groupMeta = group => {
+        if (group.manual) {
+          return h('span', { className: 'kk-group-meta' }, '你手动加的，存在 ~/.katheryne/me.json')
+        }
+        const parts = []
+        if (group.error) {
+          parts.push(h('span', { key: 'error', className: 'kk-warn' }, group.error.message || '记账文件读不了'))
+        } else if (group.writing) {
+          parts.push(h('span', { key: 'writing' }, '记账文件刚改过，可能正在写'))
+        } else {
+          const updated = Date.parse(group.updatedAt || '')
+          const time = Number.isNaN(updated) ? '未知' : formatTime(updated)
+          parts.push(h('span', {
+            key: 'time',
+            className: group.stale ? 'kk-warn' : 'kk-dim',
+          }, `最后更新 ${time}${group.stale ? '（超过 24 小时没更新）' : ''}`))
+        }
+        if (group.stateWarning) {
+          parts.push(h('span', { key: 'state', className: 'kk-warn' }, group.stateWarning))
+        }
+        return h('span', { className: 'kk-group-meta' }, parts)
+      }
+
+      const groupDoc = group => group.doc
+        ? h('span', { className: 'kk-group-doc' },
+          h('a', {
+            href: group.doc.url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            onClick: openLink(group.doc.url),
+          }, group.doc.label))
+        : null
+
+      const renderGroup = group => {
+        const open = group.open || { ask: [], decide: [], later: [] }
+        const done = group.done || []
+        const expanded = doneOpen.has(group.key)
+        const shownDone = expanded ? done : done.slice(0, 5)
+        const hasOpen = open.ask.length + open.decide.length + open.later.length > 0
+        const empty = !hasOpen && done.length === 0
+
+        return h('section', { key: group.key, className: 'kk-group', 'data-source': group.key },
+          h('div', { className: 'kk-group-head' },
+            h('span', { className: 'kk-group-title' }, group.name),
+            groupMeta(group),
+            groupDoc(group)),
+          empty && !group.error
+            ? h('p', { className: 'kk-group-empty kk-dim' }, '没有待你处理的事')
+            : null,
+          open.ask.length
+            ? h('section', { className: 'kk-section' },
+              h('h3', { className: 'kk-h3' }, `一、要问 / 回复  ${open.ask.length}`),
+              open.ask.map(renderItem))
+            : null,
+          open.decide.length
+            ? h('section', { className: 'kk-section' },
+              h('h3', { className: 'kk-h3' }, `二、要你定  ${open.decide.length}`),
+              open.decide.map(renderItem))
+            : null,
+          open.later.length
+            ? h('section', { className: 'kk-section' },
+              h('h3', { className: 'kk-h3' }, `三、到时点头  ${open.later.length}`),
+              open.later.map(renderItem))
+            : null,
+          done.length
+            ? h('section', { className: 'kk-section' },
+              h('h3', { className: 'kk-h3' }, `最近已办完  ${done.length}`),
+              shownDone.map(renderItem),
+              done.length > 5
+                ? h('button', {
+                  type: 'button',
+                  className: 'kk-action',
+                  onClick: () => setDoneOpen(previous => {
+                    const next = new Set(previous)
+                    if (next.has(group.key)) next.delete(group.key)
+                    else next.add(group.key)
+                    return next
+                  }),
+                }, expanded ? '只看最近 5 条' : `展开全部（${done.length}）`)
+                : null)
+            : null)
+      }
+
       const header = h('div', { className: 'kk-panel-head' },
         h('h2', { className: 'kk-panel-title' }, 'Katheryne'),
-        snapshot.configured && snapshot.counts
+        snapshot.counts && countsText(snapshot.counts)
           ? h('span', { className: 'kk-panel-summary' }, countsText(snapshot.counts))
           : null,
-        snapshot.doc
-          ? h('span', { className: 'kk-panel-doc' },
-            h('a', {
-              href: snapshot.doc.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              onClick: openLink(snapshot.doc.url),
-            }, snapshot.doc.label))
-          : null)
+        h('button', {
+          type: 'button',
+          className: 'kk-add-btn',
+          onClick: () => setAddOpen(value => !value),
+        }, addOpen ? '取消' : '＋ 加一条'))
+
+      const addForm = addOpen
+        ? h('div', { className: 'kk-add' },
+          h('select', {
+            value: addKind,
+            'aria-label': '类型',
+            onChange: event => setAddKind(event.target.value),
+          },
+          h('option', { value: 'ask' }, '要问'),
+          h('option', { value: 'decide' }, '要你定'),
+          h('option', { value: 'later' }, '到时')),
+          h('input', {
+            value: addTitle,
+            placeholder: '加一条，回车添加',
+            autoFocus: true,
+            onChange: event => setAddTitle(event.target.value),
+            onKeyDown: event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void submitAdd()
+              }
+            },
+          }),
+          h('button', {
+            type: 'button',
+            className: 'kk-action kk-action-success',
+            onClick: () => { void submitAdd() },
+          }, '添加'))
+        : null
 
       if (snapshot.loading) {
-        return h('div', { className: 'kk-panel' }, h(Styles), header,
+        return h('div', { className: 'kk-panel' }, h(Styles), header, addForm,
           h('p', { className: 'kk-empty kk-dim' }, '正在读记账文件…'))
       }
 
-      if (snapshot.bridgeError && !snapshot.configured) {
-        return h('div', { className: 'kk-panel' }, h(Styles), header,
-          h('div', { className: 'kk-banner kk-banner-warn' }, `连不上 Katheryne 服务：${snapshot.bridgeError}`),
-          h('button', { type: 'button', className: 'kk-action', onClick: () => { void refresh() } }, '重试'))
-      }
-
-      if (!snapshot.configured) {
-        return h('div', { className: 'kk-panel' }, h(Styles), header,
-          h('div', { className: 'kk-empty' },
-            h('p', null, snapshot.guidance || '先在插件配置里填记账文件路径'),
-            h('p', { className: 'kk-empty-dim' }, `插件配置项：${CONFIG_KEY}`)))
-      }
-
+      const groups = Array.isArray(snapshot.groups) ? snapshot.groups : []
       const banners = []
-      if (snapshot.error) {
-        banners.push(h('div', { key: 'error', className: 'kk-banner kk-banner-warn' },
-          snapshot.error.message || errorShort(snapshot.error)))
-      }
-      if (snapshot.writing) {
-        banners.push(h('div', { key: 'writing', className: 'kk-banner' },
-          '记账文件刚改过，可能正在写；先显示上一次读到的内容。'))
-      }
-      if (snapshot.stale) {
-        banners.push(h('div', { key: 'stale', className: 'kk-banner kk-banner-warn' },
-          '记账文件超过 24 小时没更新，可能没在同步。'))
-      }
-      if (snapshot.stateWarning) {
-        banners.push(h('div', { key: 'state', className: 'kk-banner kk-banner-warn' }, snapshot.stateWarning))
+      if (snapshot.guidance) {
+        banners.push(h('div', { key: 'guide', className: 'kk-banner' }, snapshot.guidance))
       }
       if (snapshot.bridgeError) {
         banners.push(h('div', { key: 'bridge', className: 'kk-banner kk-banner-warn' },
           `连不上 Katheryne 服务：${snapshot.bridgeError}`))
       }
 
-      const groups = snapshot.groups || { ask: [], decide: [], later: [], done: [] }
-      const done = groups.done || []
-      const shownDone = showAllDone ? done : done.slice(0, 5)
-      const hasOpen = (groups.ask?.length || 0) + (groups.decide?.length || 0) + (groups.later?.length || 0) > 0
-      const sections = []
-
-      if (groups.ask?.length) {
-        sections.push(h('section', { key: 'ask', className: 'kk-section' },
-          h('h3', { className: 'kk-h3' }, `一、要问 / 回复  ${groups.ask.length}`),
-          groups.ask.map(renderItem)))
-      }
-      if (groups.decide?.length) {
-        sections.push(h('section', { key: 'decide', className: 'kk-section' },
-          h('h3', { className: 'kk-h3' }, `二、要你定  ${groups.decide.length}`),
-          groups.decide.map(renderItem)))
-      }
-      if (groups.later?.length) {
-        sections.push(h('section', { key: 'later', className: 'kk-section' },
-          h('h3', { className: 'kk-h3' }, `三、到时点头  ${groups.later.length}`),
-          groups.later.map(renderItem)))
-      }
-      if (done.length) {
-        sections.push(h('section', { key: 'done', className: 'kk-section' },
-          h('h3', { className: 'kk-h3' }, `最近已办完  ${done.length}`),
-          shownDone.map(renderItem),
-          done.length > 5
-            ? h('button', {
-              type: 'button',
-              className: 'kk-action',
-              onClick: () => setShowAllDone(value => !value),
-            }, showAllDone ? '只看最近 5 条' : `展开全部（${done.length}）`)
-            : null))
-      }
-
+      const empty = groups.length === 0
       return h('div', { className: 'kk-panel' },
         h(Styles),
         header,
+        addForm,
         banners,
-        !hasOpen && done.length === 0 && !snapshot.error && !snapshot.writing && !snapshot.bridgeError
-          ? h('div', { className: 'kk-empty' },
-            h('p', null, '现在没有需要你处理的事。'),
-            h('p', { className: 'kk-empty-dim' }, `记账文件：${snapshot.ledgerPath}`))
+        snapshot.bridgeError && empty
+          ? h('button', { type: 'button', className: 'kk-action', onClick: () => { void refresh() } }, '重试')
           : null,
-        sections,
+        empty && !snapshot.guidance && !snapshot.bridgeError
+          ? h('div', { className: 'kk-empty' }, h('p', null, '现在没有需要你处理的事。'))
+          : null,
+        groups.map(renderGroup),
         snapshot.ignored?.length
           ? h('p', { className: 'kk-foot' }, `忽略了 ${snapshot.ignored.length} 条认不出的记录（缺编号、标题或类别）。`)
           : null)

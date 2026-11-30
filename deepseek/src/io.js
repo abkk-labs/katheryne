@@ -82,3 +82,24 @@ export async function saveStateFile(path, state) {
   await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
   await rename(tmp, path)
 }
+
+/** 用户自己那份手动清单：~/.katheryne/me.json（所有宿主共用）。 */
+export function meFilePath() {
+  return join(homedir(), '.katheryne', 'me.json')
+}
+
+/** 读一个 JSON 文件；不存在或坏了都返回 found:false。 */
+export async function readJsonFile(path) {
+  try {
+    const text = await readFile(path, 'utf8')
+    return { found: true, value: JSON.parse(text) }
+  } catch {
+    return { found: false, value: undefined }
+  }
+}
+
+/** 整份写 JSON（先建目录），末尾带换行。 */
+export async function writeJsonFile(path, value) {
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+}
