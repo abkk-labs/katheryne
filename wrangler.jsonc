@@ -1,0 +1,8 @@
+// 官网部署：Cloudflare Workers 静态资源，只发 site/ 目录。更新：在仓库根目录跑 wrangler deploy
+{
+  "name": "katheryne",
+  "compatibility_date": "2026-11-27",
+  "assets": {
+    "directory": "site"
+  }
+}
