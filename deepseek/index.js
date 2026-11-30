@@ -46,6 +46,7 @@ import {
 export const name = 'katheryne'
 
 const UNCONFIGURED_GUIDANCE = '先在插件配置里填记账文件路径'
+const ME_UNREADABLE = '~/.katheryne/me.json 现在读不懂，这次没改，免得覆盖掉已有的条目；稍后再试'
 
 function messageOf(error) {
   const text = error instanceof Error ? error.message : String(error)
@@ -306,15 +307,26 @@ export class KatheryneHost {
   }
 
   async refreshMeSource(now) {
-    const raw = await this.readMeRaw()
-    const parsed = parseLedger({ ...raw, items: Array.isArray(raw.items) ? raw.items : [] })
+    const source = this.meSource
+    const me = await this.loadMe()
+
+    // 文件在但读不懂：保留上次读到的条目，并让面板显示「有问题」；
+    // 下一次写操作会直接失败，绝不把它当空清单覆盖。
+    if (me.status === 'bad') {
+      source.missing = false
+      source.writing = false
+      const reason = me.reason.replace(/^JSON 读不懂：/, '')
+      source.error = { kind: 'parse', message: `~/.katheryne/me.json 现在读不懂：${reason}` }
+      return
+    }
+
+    const parsed = parseLedger({ ...me.raw, items: Array.isArray(me.raw.items) ? me.raw.items : [] })
     const computed = computeView({
       parsed,
       state: manualState(parsed.items),
       now,
       meta: { configured: true },
     })
-    const source = this.meSource
     source.items = computed.view.items
     source.ignored = computed.view.ignored
     source.firstRun = false
@@ -326,16 +338,31 @@ export class KatheryneHost {
     source.stale = computed.view.stale
     source.error = null
     source.writing = false
-    source.missing = false
+    source.missing = me.status === 'missing'
     source.stateWarning = undefined
   }
 
-  async readMeRaw() {
-    const read = await readJsonFile(this.mePath)
-    if (!read.found || read.value === null || typeof read.value !== 'object' || Array.isArray(read.value)) {
-      return { items: [] }
+  /**
+   * 读 me.json，并区分三种情况：
+   * - missing：文件不存在，当空清单；
+   * - ok：读到了合法对象；
+   * - bad：文件在但读不懂（读失败、坏 JSON、顶层不是对象）。
+   */
+  async loadMe() {
+    try {
+      const read = await readJsonFile(this.mePath)
+      if (!read.found) return { status: 'missing', raw: { items: [] } }
+      const value = read.value
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        return { status: 'bad', reason: '顶层不是对象' }
+      }
+      return {
+        status: 'ok',
+        raw: { ...value, items: Array.isArray(value.items) ? value.items : [] },
+      }
+    } catch (error) {
+      return { status: 'bad', reason: messageOf(error) }
     }
-    return { ...read.value, items: Array.isArray(read.value.items) ? read.value.items : [] }
   }
 
   async writeMeRaw(raw, items, now) {
@@ -474,11 +501,15 @@ export class KatheryneHost {
 
   async manualAction(source, id, action) {
     const now = this.now()
-    const raw = await this.readMeRaw()
-    const plan = manualMarkItems(raw.items, id, action, now)
+    const me = await this.loadMe()
+    if (me.status === 'bad') {
+      await this.refreshNow()
+      return { ok: false, error: ME_UNREADABLE, view: this.view }
+    }
+    const plan = manualMarkItems(me.raw.items, id, action, now)
     if (plan.error) return { ok: false, error: plan.error, view: this.view }
     try {
-      await this.writeMeRaw(raw, plan.items, now)
+      await this.writeMeRaw(me.raw, plan.items, now)
     } catch (error) {
       return {
         ok: false,
@@ -498,11 +529,15 @@ export class KatheryneHost {
   async addManual(kind, title) {
     return this.runExclusive(async () => {
       const now = this.now()
-      const raw = await this.readMeRaw()
-      const plan = manualAddItems(raw.items, kind, title, now)
+      const me = await this.loadMe()
+      if (me.status === 'bad') {
+        await this.refreshNow()
+        return { ok: false, error: ME_UNREADABLE, view: this.view }
+      }
+      const plan = manualAddItems(me.raw.items, kind, title, now)
       if (plan.error) return { ok: false, error: plan.error, view: this.view }
       try {
-        await this.writeMeRaw(raw, plan.items, now)
+        await this.writeMeRaw(me.raw, plan.items, now)
       } catch (error) {
         return {
           ok: false,

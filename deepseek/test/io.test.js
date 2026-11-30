@@ -3,7 +3,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -118,7 +118,7 @@ test('readLedger 只读，返回内容和 mtime', async t => {
   assert.equal(await readFile(path, 'utf8'), text)
 })
 
-test('me.json 固定路径 + 读写；不存在时 found:false', async t => {
+test('me.json 固定路径 + 读写；不存在是 found:false，读不懂则抛错', async t => {
   assert.equal(meFilePath(), join(homedir(), '.katheryne', 'me.json'))
 
   const dir = await mkdtemp(join(tmpdir(), 'katheryne-io-'))
@@ -128,4 +128,33 @@ test('me.json 固定路径 + 读写；不存在时 found:false', async t => {
   assert.deepEqual(await readJsonFile(path), { found: false, value: undefined })
   await writeJsonFile(path, { owner: '我自己', items: [] })
   assert.deepEqual(await readJsonFile(path), { found: true, value: { owner: '我自己', items: [] } })
+
+  const broken = '{"owner":"我自己","items":[{"id":"Q-1"\n'
+  await writeFile(path, broken, 'utf8')
+  await assert.rejects(
+    () => readJsonFile(path),
+    error => {
+      assert.equal(error.code, 'EBADJSON')
+      assert.match(error.message, /读不懂/)
+      return true
+    },
+  )
+  assert.equal(await readFile(path, 'utf8'), broken, '读不懂时不能改文件')
+})
+
+test('writeJsonFile 先写临时文件再 rename；失败不留临时文件', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'katheryne-io-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'me.json')
+
+  await writeJsonFile(path, { owner: '我自己', items: [] })
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { owner: '我自己', items: [] })
+  assert.deepEqual(await readdir(dir), ['me.json'])
+
+  // 目标是个目录：rename 会失败；已经写好的临时文件要清掉。
+  const blocked = join(dir, 'blocked.json')
+  await mkdir(blocked)
+  await assert.rejects(() => writeJsonFile(blocked, { items: [] }))
+  const leftovers = (await readdir(dir)).filter(name => name.endsWith('.tmp'))
+  assert.deepEqual(leftovers, [])
 })
