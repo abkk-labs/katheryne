@@ -284,7 +284,7 @@ window.__ModuleLoader__.load({
         const data = await call('reply', { source: item.sourceKey, id: item.id, text: body })
         if (!data.ok) {
           const owner = data.owner || item.sourceOwner || '维护方'
-          const copied = await copyText(data.message || body)
+          const copied = await copyText(body)
           toast(`没写进记账文件。${copied ? `已复制，去${owner}那里粘贴` : '复制也失败了'}`, false)
           return false
         }

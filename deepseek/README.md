@@ -358,7 +358,7 @@ ctx.sessionController.prompt({
 ### 这一版不做
 
 - 手动条目的「删除」按钮（只按 7 天规则在写文件时清理）。
-- 改别人的记账文件；只有 `me.json` 由界面代用户改。
+- 改别人的记账文件；只有 `me.json` 和 `extract-dsh.json` 由插件直接改。
 - 改 `spec/` 或 `claude-code/` 的任何文件。
 
 ## 已确认的决定
