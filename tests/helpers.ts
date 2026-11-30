@@ -33,6 +33,8 @@ export type Fake = {
   toasts: string[]
   copies: string[]
   lists: string[]
+  opens: { id: string; focus?: boolean }[]
+  closes: string[]
   failWrite?: RegExp
   sends: { to: string; text: string }[]
   sendResult?: { isDelivered: boolean; reason?: string }
@@ -58,13 +60,24 @@ export function setup(
   } else mock.store(on, opts.store ?? {})
   const clock = mock.clock(on, { now: opts.now ?? NOW })
   mock.env(on, { HOME })
-  const fake: Fake = { files: {}, dirs: { [PROJECTS]: [] }, writes: [], reads: [], prompts: [], toasts: [], copies: [], lists: [], sends: [] }
+  const fake: Fake = { files: {}, dirs: { [PROJECTS]: [] }, writes: [], reads: [], prompts: [], toasts: [], copies: [], lists: [], sends: [], opens: [], closes: [] }
 
   on('session.id', () => ({ value: opts.sessionId ?? 'me' }))
   on('session.root', () => ({ value: opts.root ?? '/home/user/work/scratch' }))
   on('session.messages', () => ({ value: opts.messages ?? [] }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    const a = e as { id: string; title?: string; focus?: boolean }
+    fake.opens.push({ id: a.id, ...(a.focus ? { focus: true } : {}) })
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', (_, e) => {
+    const id = (e as { id: string }).id
+    fake.closes.push(id)
+    fake.opens = fake.opens.filter(o => o.id !== id)
+    return { value: undefined }
+  })
+  on('ui.panes', () => ({ value: fake.opens.map(o => ({ id: o.id, title: o.id, isShown: false, isFocused: false, isPlaced: true })) }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', (_, e) => {
     fake.toasts.push(String((e as { text?: unknown }).text ?? ''))

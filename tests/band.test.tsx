@@ -42,6 +42,11 @@ test('横条：面板关着也显示要你定 / 要问的数目和最久等几�
   expect((await ui.find({ type: 'Text', text: '最久等 4 天' }))?.props?.color).toBe('warning')
   expect(await ui.find({ key: 'band-open' })).toBeDefined()
   expect(await ui.find({ key: 'band-ack' })).toBeUndefined()
+  // 面板开着（被盖住）时点「打开」：先关再开，带 focus，才会调到前面
+  expect(fake.opens.map(o => o.id)).toEqual(['katheryne'])
+  await ui.press({ key: 'band-open' })
+  expect(fake.closes).toEqual(['katheryne'])
+  expect(fake.opens).toEqual([{ id: 'katheryne', focus: true }])
   await ui.unmount()
 })
 

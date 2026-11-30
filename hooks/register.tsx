@@ -1344,7 +1344,11 @@ export const register: Register = on => {
     const waitText = oldest > 0 ? `最久等 ${oldest} 天` : ''
     const newText = newOnes.length === 0 ? '' : newOnes.length === 1 ? `新：${(newOnes[0] as View).title}` : `新 ${newOnes.length} 条：${(newOnes[0] as View).title} 等`
     const room = width - cols(head) - cols(waitText) - 16
-    const open = () => $.ui.open({ id: PANE, title: 'Katheryne' })
+    // 面板已经开着时，再 open 只会改标题、不会调到前面（被别的标签盖住或侧栏收起时就像没反应）：先关再开
+    const open = async () => {
+      if ((await $.ui.panes()).some(p => p.id === PANE)) await $.ui.close({ id: PANE })
+      await $.ui.open({ id: PANE, title: 'Katheryne', focus: true })
+    }
     return (
       <Box flexDirection="row" columnGap={2}>
         <Text dimColor>{head}</Text>
