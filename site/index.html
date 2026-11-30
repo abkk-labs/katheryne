@@ -258,7 +258,7 @@ footer .sp { margin-left: auto; }
             <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
             <div class="tabs" role="tablist" aria-label="选择工具">
               <button role="tab" id="t-cc" aria-controls="p-cc" aria-selected="true">Claude Code<span class="tag">1.2</span></button>
-              <button role="tab" id="t-dsh" aria-controls="p-dsh" aria-selected="false">DeepSeek Harness<span class="tag">预览</span></button>
+              <button role="tab" id="t-dsh" aria-controls="p-dsh" aria-selected="false">DeepSeek Harness<span class="tag">0.2.2</span></button>
               <button role="tab" id="t-cx" aria-controls="p-cx" aria-selected="false">Codex<span class="tag">还没做</span></button>
             </div>
             <button class="copy" type="button" data-copy-target="active-prompt">复制</button>
@@ -418,13 +418,13 @@ footer .sp { margin-left: auto; }
         <table>
           <thead><tr><th></th><th>Claude Code</th><th>DeepSeek Harness</th><th>Codex</th></tr></thead>
           <tbody>
-            <tr><td>状态</td><td class="y">可用 · 1.2</td><td class="y">可用 · 预览</td><td class="na">还没做</td></tr>
+            <tr><td>状态</td><td class="y">可用 · 1.2</td><td class="y">可用 · 适配 dsh 0.2.2</td><td class="na">还没做</td></tr>
             <tr><td>常驻面板</td><td class="y">对话旁</td><td class="y">右侧栏</td><td class="na">—</td></tr>
             <tr><td>输入框上方一行</td><td class="y">有</td><td class="y">有</td><td class="na">—</td></tr>
             <tr><td>新事项提醒</td><td class="y">弹出提示</td><td class="alt">页面内提示</td><td class="na">—</td></tr>
             <tr><td>回复直接发给记账的对话</td><td class="y">Claude Code 对话</td><td class="alt">dsh 对话，其余复制</td><td class="na">—</td></tr>
-            <tr><td>自动从对话里抽事项</td><td class="y">可选，花少量额度</td><td class="na">不做</td><td class="na">—</td></tr>
-            <tr><td>手动添加</td><td class="y">有</td><td class="na">不做</td><td class="na">—</td></tr>
+            <tr><td>自动从对话里抽事项</td><td class="y">可选，花少量额度</td><td class="na">这一版没做</td><td class="na">—</td></tr>
+            <tr><td>手动添加</td><td class="y">有</td><td class="na">这一版没做</td><td class="na">—</td></tr>
           </tbody>
         </table>
       </div>
@@ -436,7 +436,6 @@ footer .sp { margin-left: auto; }
       <h2>问题</h2>
       <div class="faq">
         <details><summary>花不花额度？</summary><p>读记账文件和手动添加都不花。只有在 Claude Code 里开了「自动抽取」的项目会用模型读对话，默认 haiku，可以用 /katheryne model 换。</p></details>
-        <details><summary>一定要用 Lark 或某个文档吗？</summary><p>不用。记账文件里写了文档链接就显示，没写就不显示。</p></details>
         <details><summary>好几个 AI 都在给我派事怎么办？</summary><p>各记各的账：每个 AI 写自己的一份记账文件，都放在 ~/.katheryne/ 下，Katheryne 按来源分组显示。别让几个 AI 合写同一份。</p></details>
         <details><summary>同时开着好几个对话呢？</summary><p>每个对话显示同一张清单，在哪里点都算。偶尔可能弹出重复的新事项提醒。</p></details>
         <details><summary>没有记账的 AI 能用吗？</summary><p>能。Claude Code 版可以手动添加，也可以让插件自己从对话里抽。</p></details>
