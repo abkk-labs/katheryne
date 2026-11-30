@@ -46,6 +46,12 @@ const replyFor = atom({ plugin: 'katheryne', key: 'replyFor' } as const, '') // 
 const fresh = atom({ plugin: 'katheryne', key: 'fresh' } as const, {} as Record<string, number>) // 新出现的条目：视图键 → 第一次见到的时间
 
 const PREFIX: Record<Kind, string> = { ask: 'C', decide: 'D', later: 'L' }
+// 你手动加的事：写进你自己的一份记账文件（spec 第 8 节），所有宿主共用
+export const ME_KEY = 'katheryne:me'
+export const ME_FILE = '.katheryne/me.json'
+const ME_NAME = '我加的'
+const ME_PREFIX: Record<Kind, string> = { ask: 'Q', decide: 'D', later: 'L' }
+const ME_KEEP_DONE = 7 * 24 * 60 * 60 * 1000
 const KIND_TITLE: Record<Kind, string> = { ask: '要问 / 回复', decide: '要你定', later: '到时点头' }
 const DONE_SHOWN = 5
 // 能点的文字的颜色：Button 自己的 color 会被运行时丢掉，所以在 Button 里放一段带主题色的 Text（实测桌面和终端都保留）
@@ -94,7 +100,8 @@ function eventsPathOf(filePath: string) {
 
 async function loadSources($: EngineInterface): Promise<Record<string, SourceCfg>> {
   const raw = await $.store.get('sources')
-  return typeof raw === 'object' && raw !== null ? (raw as Record<string, SourceCfg>) : {}
+  const stored = typeof raw === 'object' && raw !== null ? (raw as Record<string, SourceCfg>) : {}
+  return { ...stored, [ME_KEY]: { mode: 'file', file: ME_FILE } }
 }
 
 async function modeFor($: EngineInterface, key: string): Promise<SourceCfg> {
@@ -296,11 +303,17 @@ async function loadFiles($: EngineInterface, opts: { force?: boolean } = {}) {
       continue
     }
     const path = absPath(h, cfg.file)
-    const name = basename(key)
+    const name = key === ME_KEY ? 'me' : basename(key)
     let mtimeMs = 0
     try {
       mtimeMs = (await $.fs.stat(path)).mtimeMs
     } catch {
+      // 还没手动加过东西：自己那份记账文件不存在是正常的，当空清单
+      if (key === ME_KEY) {
+        next.push({ key, project: name, path, state: 'ok', parser: PARSER_VERSION, items: [], mtimeMs: 0 })
+        if (old?.items.length || old?.state !== 'ok') changed = true
+        continue
+      }
       next.push({ key, project: name, path, state: 'missing', items: old?.items ?? [], mtimeMs: 0 })
       if (old?.state !== 'missing' || old.path !== path) changed = true
       continue
@@ -374,6 +387,7 @@ async function appendEvent($: EngineInterface, path: string, ev: Record<string, 
 }
 
 async function markFileItem($: EngineInterface, key: string, id: string, action: 'done' | 'dismiss' | 'undo', note?: string): Promise<boolean> {
+  if (key === ME_KEY) return markMine($, id, action, note)
   const f = (await read($, files)).find(x => x.key === key)
   if (!f) return false
   const now = await $.clock.now()
@@ -854,24 +868,64 @@ function parseAdd(text: string): { kind: Kind; title: string } | undefined {
   return k && m ? { kind: k, title: (m[2] as string).trim() } : { kind: 'ask', title: t }
 }
 
-async function addManual($: EngineInterface, kind: Kind, title: string) {
-  const root = projectKey(await $.session.root())
-  const now = await $.clock.now()
-  const item: Item = {
-    id: await nextId($, kind),
-    kind,
-    title: clip(title.replace(/\s+/g, ' '), 80),
-    status: 'open',
-    project: basename(root),
-    projectKey: root,
-    sessionId: '',
-    sessionLabel: '',
-    createdAt: now,
-    manual: true,
+// 自己那份记账文件：Katheryne 代你维护，直接改文件（不走事件文件）；办完的留 7 天
+type MineFile = { updatedAt?: string; owner?: string; items: Record<string, unknown>[] }
+
+export function nextMineId(items: Record<string, unknown>[], kind: Kind): string {
+  const p = ME_PREFIX[kind]
+  const n = Math.max(0, ...items.map(i => /^([A-Z])-(\d+)$/.exec(String(i.id ?? ''))).filter(m => m && m[1] === p).map(m => Number((m as RegExpExecArray)[2])))
+  return `${p}-${n + 1}`
+}
+
+async function writeMine($: EngineInterface, change: (items: Record<string, unknown>[], now: number) => Record<string, unknown>[]): Promise<boolean> {
+  const path = absPath(await home($), ME_FILE)
+  let cur: MineFile = { items: [] }
+  try {
+    const o = JSON.parse(await $.fs.read(path)) as Partial<MineFile>
+    cur = { ...o, items: Array.isArray(o.items) ? o.items : [] }
+  } catch {
+    cur = { items: [] }
   }
-  await saveAll($, [...(await loadAll($)), item])
-  $.ui.toast(`已添加 ${item.id} 到「${basename(root)}」：${item.title}`)
-  return item
+  const now = await $.clock.now()
+  const items = change(cur.items, now).filter(i => {
+    if (i.status !== 'done') return true
+    const t = Date.parse(String(i.doneAt ?? ''))
+    return Number.isNaN(t) || now - t < ME_KEEP_DONE
+  })
+  try {
+    await $.fs.write(path, JSON.stringify({ ...cur, owner: '我自己', updatedAt: new Date(now).toISOString(), items }, null, 2) + '\n')
+  } catch (err) {
+    $.ui.toast(`没写进 ~/${ME_FILE}，请重试（${String(err).slice(0, 60)}）`)
+    return false
+  }
+  await loadFiles($, { force: true })
+  return true
+}
+
+async function markMine($: EngineInterface, id: string, action: 'done' | 'dismiss' | 'undo', note?: string): Promise<boolean> {
+  const ok = await writeMine($, (items, now) =>
+    items.map(i => {
+      if (i.id !== id) return i
+      if (action === 'undo') {
+        const { doneAt: _a, doneNote: _b, ...rest } = i
+        return { ...rest, status: 'open' }
+      }
+      return { ...i, status: 'done', doneAt: new Date(now).toISOString(), doneNote: note ?? (action === 'done' ? '已完成' : '已忽略') }
+    }),
+  )
+  if (ok) $.ui.toast(action === 'undo' ? `已撤销 ${id}` : `${id} 已${action === 'done' ? '完成' : '忽略'}`)
+  return ok
+}
+
+async function addManual($: EngineInterface, kind: Kind, title: string) {
+  const t = clip(title.replace(/\s+/g, ' '), 80)
+  let id = ''
+  const ok = await writeMine($, (items, now) => {
+    id = nextMineId(items, kind)
+    return [...items, { id, kind, title: t, since: new Date(now).toISOString(), status: 'open' }]
+  })
+  if (ok) $.ui.toast(`已添加 ${id} 到「${ME_NAME}」：${t}`)
+  return ok ? { id, title: t } : undefined
 }
 
 // ---------- 改名前的数据：一次性从旧插件 ai-inbox 的 store 拷过来 ----------
@@ -1094,9 +1148,11 @@ export function assemble(a: {
     })
   }
   const latest = (vs: View[]) => Math.max(0, ...vs.map(v => (v.origin.type === 'chat' ? v.origin.item.createdAt : 0)))
+  // 自己那份（手动加的）：没有条目就不占一组
+  if ((groups.get(ME_KEY) ?? []).length === 0) groups.delete(ME_KEY)
   const allKeys = [...groups.keys()]
-  // 关掉的来源：抽出来的条目默认隐藏；手动加的不受来源开关影响
-  const isManual = (v: View) => v.origin.type === 'chat' && v.origin.item.manual === true
+  // 关掉的来源：抽出来的条目默认隐藏
+  const isManual = (v: View) => v.origin.type === 'file' && v.origin.key === ME_KEY
   const hiddenCount = allKeys.filter(k => !isOn(k)).reduce((n, k) => n + (groups.get(k) ?? []).filter(v => v.isOpen && !isManual(v)).length, 0)
   if (!withOff) for (const k of allKeys) if (!isOn(k)) groups.set(k, (groups.get(k) ?? []).filter(isManual))
   const visibleKeys = allKeys.filter(k => withOff || isOn(k) || (groups.get(k) ?? []).length > 0)
@@ -1140,7 +1196,7 @@ async function noticeNew($: EngineInterface) {
   }
   const everything = assemble({ ...args, withOff: true })
   const allKeys = [...everything.groups.values()].flat().map(v => v.key)
-  const open = assemble({ ...args, withOff: false }).visibleOpen.filter(v => !(v.origin.type === 'chat' && v.origin.item.manual))
+  const open = assemble({ ...args, withOff: false }).visibleOpen.filter(v => !(v.origin.type === 'file' && v.origin.key === ME_KEY))
   const raw = (await $.store.get('seenKeys')) as string[] | undefined
   const { newKeys, seen } = diffNew(raw, allKeys, open.map(v => v.key))
   const now = await $.clock.now()
@@ -1199,7 +1255,8 @@ async function runAdd($: EngineInterface, args: string) {
   const p = parseAdd(args)
   if (!p) return { text: '用法：/katheryne add [问|定|等] 标题。例：/katheryne add 定 下周发版要不要延期' }
   const it = await addManual($, p.kind, p.title)
-  return { text: `已添加 ${it.id}（${KIND_TITLE[p.kind]}）：${it.title}` }
+  if (!it) return { text: `没加上：写不进 ~/${ME_FILE}，请重试。` }
+  return { text: `已添加 ${it.id}（${KIND_TITLE[p.kind]}）到「${ME_NAME}」：${it.title}` }
 }
 
 export const register: Register = on => {
@@ -1395,7 +1452,7 @@ export const register: Register = on => {
         ●
       </Text>
     )
-    const nameOf = (key: string) => known.find(p => p.key === key)?.name ?? (key.startsWith('name:') ? key.slice(5) : basename(key))
+    const nameOf = (key: string) => (key === ME_KEY ? ME_NAME : known.find(p => p.key === key)?.name ?? (key.startsWith('name:') ? key.slice(5) : basename(key)))
 
     const { groups, order, visibleOpen, hiddenCount, isOn, isManual } = assemble({ fileList, list, marks, all, known, withOff })
     const count = (vs: View[], k: Kind) => vs.filter(v => v.kind === k).length
@@ -1544,7 +1601,7 @@ export const register: Register = on => {
         actions.push({ key: `dismiss-${v.key}`, label: '忽略', tone: 'quiet', run: () => setStatus($, chat.id, 'dismissed') })
       }
       const replyText = `关于 ${v.id}（${v.title}）：`
-      actions.push({
+      if (fileKey !== ME_KEY) actions.push({
         key: `reply-${v.key}`,
         label: '回复',
         run: async () => {
@@ -1726,7 +1783,9 @@ export const register: Register = on => {
 
       let meta = null
       let docLink = null
-      if (isFileGroup && f) {
+      if (key === ME_KEY) {
+        meta = <Text dimColor>你手动加的，存在 ~/{ME_FILE}</Text>
+      } else if (isFileGroup && f) {
         const updated = f.updatedAt ? Date.parse(f.updatedAt) : NaN
         const isStale = Number.isNaN(updated) || now - updated > DAY
         if (f.doc) docLink = <Link key={`doc-${key}`} href={f.doc.url} label={`打开${/^[A-Za-z0-9]/.test(f.doc.label ?? '') ? ' ' : ''}${f.doc.label ?? '外部文档'} ↗`} />

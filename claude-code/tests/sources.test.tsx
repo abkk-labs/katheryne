@@ -132,24 +132,37 @@ test('新装：一个来源都没开时显示引导，三种开始方式', async
   await ui.unmount()
 })
 
-test('手动添加：面板「＋」和 /katheryne add 都能加，进当前项目一组，不用开来源', async ($, on) => {
-  const { clock } = setup(on, { store: {}, root: '/home/user/work/notes' })
+test('手动添加：面板「＋」和 /katheryne add 都写进 ~/.katheryne/me.json，单独一组「我加的」；完成直接改文件，不提醒、不能回复', async ($, on) => {
+  const { clock, fake } = setup(on, { store: {}, root: '/home/user/work/notes' })
+  const ME = `${HOME}/.katheryne/me.json`
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await texts(ui)).some(x => /还没有东西可列/.test(x))).toBe(true)
   await ui.press({ key: 'toggle-add' })
   await ui.select({ key: 'add-kind', value: 'decide' })
   await ui.input({ key: 'add-title', text: '下周的分享要不要改成线上' })
   const r = (await $.command.run({ command: 'katheryne', args: 'add 问 找小王要上周的会议纪要' } as never)) as { text?: string }
-  expect(r.text).toContain('已添加 C-1')
+  expect(r.text).toContain('已添加 Q-1')
+  const file = JSON.parse(String(fake.files[ME]?.text))
+  expect(file.owner).toBe('我自己')
+  expect(file.items.map((i: { id: string; kind: string; status: string }) => `${i.id}:${i.kind}:${i.status}`)).toEqual(['D-1:decide:open', 'Q-1:ask:open'])
+  expect(typeof file.items[0].since).toBe('string')
   const b = (await ui.findAll({ type: 'Button' })).map(x => String(x.props?.label ?? ''))
   expect(b).toContain('A1. 下周的分享要不要改成线上')
   expect(b).toContain('1. 找小王要上周的会议纪要')
   const t = await texts(ui)
-  expect(t).toContain('notes')
+  expect(t).toContain('我加的')
   expect(t.some(x => /还没有东西可列/.test(x))).toBe(false)
-  // 手动条目也能完成
-  await ui.press({ key: 'done-c-C-1' })
+  expect(await ui.find({ key: 'reply-f-me-Q-1' })).toBeUndefined()
+  // 自己加的不算新事项
+  await clock.advance(15_000)
+  expect(fake.toasts.some(x => /新事项|新增/.test(x))).toBe(false)
+  // 完成：直接改文件，没有事件文件
+  await ui.press({ key: 'done-f-me-Q-1' })
+  const after = JSON.parse(String(fake.files[ME]?.text))
+  expect(after.items.find((i: { id: string }) => i.id === 'Q-1').status).toBe('done')
+  expect(fake.files[`${HOME}/.katheryne/me-events.jsonl`]).toBeUndefined()
   expect((await ui.findAll({ type: 'Button' })).some(x => String(x.props?.label) === '1. 找小王要上周的会议纪要')).toBe(false)
   await ui.unmount()
 })
