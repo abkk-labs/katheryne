@@ -1,4 +1,5 @@
 <title>Katheryne</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5fe0'/%3E%3Cpath d='M8 11h10M8 16h15M8 21h8' stroke='white' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='24' cy='11' r='2.6' fill='%2334d399'/%3E%3C/svg%3E">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -64,8 +65,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--fg-2); border: 1px solid transparent; background: none; cursor: pointer; }
 .icon-btn:hover { color: var(--fg); border-color: var(--line); }
 .icon-btn svg { width: 18px; height: 18px; fill: currentColor; }
-.theme-btn { width: 40px; height: 40px; border-radius: 10px; background: var(--panel); color: var(--fg); position: relative; }
-.theme-btn:hover { border-color: transparent; background: var(--panel-2); }
+.theme-btn { width: 40px; height: 40px; border-radius: 10px; background: none; color: var(--fg-2); position: relative; }
+.theme-btn:hover { border-color: transparent; background: var(--panel); color: var(--fg); }
 .theme-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .theme-btn .moon { display: none; }
 :root[data-theme="light"] .theme-btn .sun { display: none; }
@@ -76,9 +77,9 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 }
 .theme-btn::after { content: attr(data-tip); position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 12px; padding: 4px 8px; border-radius: 6px; background: var(--fg); color: var(--bg); opacity: 0; pointer-events: none; transition: opacity .15s; }
 .theme-btn:hover::after, .theme-btn:focus-visible::after { opacity: 1; }
-.gh-link { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 4px; color: var(--fg-2); font-size: 14px; font-weight: 600; }
+.gh-link { display: inline-flex; align-items: center; gap: 10px; height: 40px; padding: 0 4px; color: var(--fg-2); font-size: 15px; font-weight: 700; }
 .gh-link:hover { color: var(--fg); }
-.gh-link svg { width: 24px; height: 24px; fill: currentColor; }
+.gh-link svg { width: 30px; height: 30px; fill: currentColor; }
 @media (max-width: 720px) { .nav .links { display: none; } }
 
 /* 首屏 */
