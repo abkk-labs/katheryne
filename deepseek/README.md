@@ -4,7 +4,106 @@
 
 - 规则正本：`../spec/README.md`。这个文件夹只实现，不改规则。
 - 适配版本：**DeepSeek Harness `0.2.2-rc.5`**（Desktop profile `desktop`，Cordis `4.1.0`）。
-- 状态：宿主能力已核对；方案已确认，开始实现。
+- 状态：已实现。规则层、文件层、Host 集成、Client 注册冒烟测试共 30 项通过；网页里的最终观感需要你装好后看一眼（测试不碰真实数据）。
+
+## 装法
+
+1. 确认 dsh 是 **0.2.2-rc.5** 或同一代的版本（`Desktop` → 设置里能看到版本）。
+2. 在 dsh 的 **Plugins → Add plugin** 里选这个目录：
+
+   ```
+   ~/Documents/Katheryne-dsh/deepseek
+   ```
+
+   装好后 Plugins 列表里会多一行 **Katheryne**。如果宿主暴露了 `plugin_manager` 工具，也可以 `install_bundle` 指向同一个目录。
+
+3. 填记账文件路径。如果 Plugins 页没有给这个本地 bundle 显示配置项，最稳的是在 profile 的 patch 里给 `katheryne` 这一行加 `config`：
+
+   ```
+   ~/.dsh/profiles/desktop/cordis.patch.yml
+   ```
+
+   ```yaml
+   - id: katheryne
+     name: '@local/katheryne-dsh'
+     config:
+       ledgerPath: ~/.claude/kk-todo/mond.json
+   ```
+
+   改完 dsh 会重载这个插件；没重载就重启 dsh。
+
+**不填 `ledgerPath` 会怎样**：面板只显示一句「先在插件配置里填记账文件路径」，输入框上方横条不显示。不会去猜路径，也不会去读 `~/.claude/kk-todo` 以外的任何地方。
+
+## 用起来
+
+- **右侧栏**：点对话右上角的右侧栏按钮 → 引导页里的 **Katheryne**；或者点输入框上方横条的「打开」。面板已经开着时「打开」会把它切到前面。
+- **三类清单**：一、要问 / 回复；二、要你定；三、到时点头。下面还有「最近已办完」。
+- **每条能做什么**：
+  - 要问：复制转发、完成、忽略、回复。
+  - 要你定：有建议时可以「采纳建议」（等于按建议办完），也可以完成、忽略。
+  - 到时点头：完成、忽略。
+  - 本地标记过的：撤销。
+- **事件**：完成 / 忽略 / 采纳建议 / 撤销都只往 `<记账文件名>-events.jsonl` 追加一行；记账文件本身一个字节都不改。写失败会提示重试，界面上不隐藏这一条。
+- **回复**：如果记账文件写了 `ownerSession`，消息会发给那个 dsh 会话；发不出去（或没写 `ownerSession`）会复制到剪贴板，提示你去维护方那里粘贴。采纳建议也会尽量发同样的消息。
+- **新事项**：页面内 Toast 提醒一次，面板标「新」，横条写标题和「知道了」。第一次装上时已有的条目不提醒。
+
+## 验收
+
+在仓库里跑：
+
+```bash
+cd deepseek
+npm test
+```
+
+等价于：
+
+```bash
+node --test "test/*.test.js"
+```
+
+测试内容：
+
+- `test/acceptance.test.js`：严格按 `spec/fixtures/expected.json` 的三步走（首次读 → 采纳建议 → 再读 ledger-2），逐字段比对；同时校验记账文件字节不变。
+- `test/core.test.js`：等待天数、`since` / `createdAt`、24 小时「新」过期、撤销、坏 JSON 30 秒、全 0 横条、多条提醒、链接过滤、本地标记自动拿掉。
+- `test/io.test.js`：事件只追加、旧文件没换行时补换行、写失败抛错、状态文件读写、记账文件只读。
+- `test/host.test.js`：临时目录里的完整 Host 流程，包括没配置 `ledgerPath`、采纳建议写事件、回复发到假 `sessionController`、坏 JSON、事件写失败。
+- `test/client.test.js`：Client 模块能注册右侧栏 tab、面板内容和输入框横条。
+
+测试只用 `spec/fixtures/` 和临时目录，不读写 `~/.claude/kk-todo/`。
+
+装好之后的**手工验收**（测试代替不了的部分）：
+
+1. 打开一个对话，右侧栏引导页里能看到 Katheryne；点开有三类清单。
+2. 输入框上方有一行 `Katheryne  要你定 …`；没有要处理的事时这一行不出现。
+3. 点一条「采纳建议」，面板里这一条进「最近已办完」并标「等记账对话同步」；`~/.claude/kk-todo/mond-events.jsonl` 末尾多一行，`mond.json` 的修改时间没变。
+4. 改记账文件加一条新的 open 条目，等 15 秒左右，页面弹一次 Toast、面板标「新」、横条出现标题和「知道了」。
+5. 点「知道了」，「新」消失；刷新页面后不会再弹同一条。
+
+## 已知限制
+
+- **没有系统通知**：只有页面内 Toast；关掉页面就没有通知历史。
+- **右侧栏不会强制每个会话自动展开**：它是用户可开合的 tab；dsh 会保存每个会话的布局，开着就一直在。横条上的「打开」是一键入口。
+- **回复只对 dsh 会话 id 有效**：Claude Code 的 `local_…` 地址会走复制兜底。
+- **界面文字目前是中文**：插件管理器里的标题/描述有中英两份，面板和横条是中文。
+- **配置要改 profile patch**：本地 bundle 没有自动配置表单；`ledgerPath` 写在 `~/.dsh/profiles/desktop/cordis.patch.yml`。
+- **dsh 还在预览期**：适配 `0.2.2-rc.5`；升级 dsh 后 slot 名、服务名、包路径都可能变，需要重新核对。
+
+## 文件结构
+
+```
+deepseek/
+  package.json          bundle 清单 + dsh.client
+  cordis.patch.yml      插入 katheryne 行（config.ledgerPath 默认空）
+  index.js              Host 半：15 秒轮询、/api/katheryne、事件追加、跨会话回复
+  client.js             Client 半：右侧栏面板、输入框横条、Toast、动作
+  src/core.js           纯规则：解析、等待天数、横条、新事项、事件计划
+  src/io.js             文件：记账只读、事件只追加、本地状态
+  locale/               插件管理器标题/描述（中/英）
+  icon.svg              插件图标
+  docs/DETAIL.md        插件详情页
+  test/                 fixtures 验收 + 边界测试
+```
 
 ## 宿主能力
 
@@ -180,7 +279,7 @@ ctx.sessionController.prompt({
 - `deepseek/test/` 里放可重复跑的测试：只用 `spec/fixtures/` 和临时目录，不读写 `~/.claude/kk-todo/`。
 - 按 `expected.json` 的三步走：首次读 → 点「采纳建议」→ 再读 ledger-2；逐字段比对。
 - 额外测：记账文件字节不变、事件只追加、写失败不标记、坏 JSON 30 秒、`since` 缺失、24 小时「新」过期、撤销。
-- 命令：`node --test deepseek/test/`。
+- 命令：`cd deepseek && npm test`。
 
 ### 这一版不做
 
