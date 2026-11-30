@@ -32,8 +32,22 @@ window.__ModuleLoader__.load({
 
     let ctxRef
     let refreshPromise = null
+    let currentSessionId = ''
     const NOTIFIED_KEY = 'katheryne.notified.v1'
     const notifiedNew = loadNotified()
+
+    function sessionIdOf(props) {
+      return typeof props?.sessionId === 'string'
+        ? props.sessionId
+        : typeof props?.standard?.sessionId === 'string' ? props.standard.sessionId : ''
+    }
+
+    function useSessionId(props) {
+      const id = sessionIdOf(props)
+      React.useEffect(() => {
+        if (id) currentSessionId = id
+      }, [id])
+    }
 
     function loadNotified() {
       try {
@@ -115,7 +129,7 @@ window.__ModuleLoader__.load({
       if (refreshPromise) return refreshPromise
       refreshPromise = (async () => {
         try {
-          const data = await call('state')
+          const data = await call('state', currentSessionId ? { sessionId: currentSessionId } : {})
           if (data.ok && data.view) {
             store.set({ ...data.view, loading: false, bridgeError: null })
             maybeNotify(data.view)
@@ -193,6 +207,40 @@ window.__ModuleLoader__.load({
       }
     }
 
+    async function setProjectExtract(project, action) {
+      try {
+        const data = await call('extract', { project, action })
+        if (data.view) store.set({ ...data.view, loading: false, bridgeError: null })
+        if (!data.ok) {
+          toast(data.error || '设置失败', false)
+          return false
+        }
+        if (action === 'enable') toast('已开启：会用模型读这个项目的对话，花少量额度')
+        else if (action === 'disable') toast('已关闭这个项目的自动抽取')
+        else if (action === 'run') toast('开始整理，好了会出现在「自动抽取」组里')
+        return true
+      } catch (error) {
+        toast(`设置失败：${messageOf(error)}`, false)
+        return false
+      }
+    }
+
+    async function draftForward(item) {
+      try {
+        const data = await call('draft', { source: item.sourceKey, id: item.id })
+        if (data.view) store.set({ ...data.view, loading: false, bridgeError: null })
+        if (!data.ok) {
+          toast(data.error || '起草失败', false)
+          return false
+        }
+        toast(data.message || '已起草，可直接转发', true)
+        return true
+      } catch (error) {
+        toast(`起草失败：${messageOf(error)}`, false)
+        return false
+      }
+    }
+
     async function ackAll() {
       try {
         const data = await call('action', { action: 'ackAll' })
@@ -235,15 +283,17 @@ window.__ModuleLoader__.load({
       try {
         const data = await call('reply', { source: item.sourceKey, id: item.id, text: body })
         if (!data.ok) {
-          toast(data.error || '发送失败', false)
+          const owner = data.owner || item.sourceOwner || '维护方'
+          const copied = await copyText(data.message || body)
+          toast(`没写进记账文件。${copied ? `已复制，去${owner}那里粘贴` : '复制也失败了'}`, false)
           return false
         }
         if (data.sent) {
           toast(`已发给${data.owner || '维护方'}`, true)
           return true
         }
-        const copied = await copyText(data.message || '')
-        toast(`没发出去（${data.reason || '未知原因'}）。${copied ? `已复制，去${data.owner || '维护方'}那里粘贴` : '复制也失败了'}`, false)
+        // 事件已经写了，维护方下次同步会看到；直接发失败也不用再复制。
+        toast(`已记下，${data.owner || '维护方'}下次同步时会看到`, true)
         return true
       } catch (error) {
         toast(`发送失败：${messageOf(error)}`, false)
@@ -563,6 +613,14 @@ window.__ModuleLoader__.load({
   line-height: 18px;
 }
 .kk-reply textarea:focus { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -1px; }
+.kk-extract { margin-top: 18px; border-top: 1px solid var(--dsw-alias-border-l1); padding-top: 12px; }
+.kk-extract-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.kk-extract-title { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; }
+.kk-extract-hint { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
+.kk-extract-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 5px 0; }
+.kk-extract-name { font-size: 12px; min-width: 0; word-break: break-all; }
+.kk-extract-meta { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
+.kk-extract-confirm { color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .kk-foot { margin-top: 20px; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
 .kk-dim { color: var(--dsw-alias-label-tertiary); }
 `
@@ -573,7 +631,8 @@ window.__ModuleLoader__.load({
 
     // ---------- 输入框上方横条 ----------
 
-    function Band() {
+    function Band(props) {
+      useSessionId(props)
       const snapshot = useSnapshot()
       if (snapshot.loading) return null
       const band = snapshot.band || {}
@@ -649,7 +708,8 @@ window.__ModuleLoader__.load({
     function ItemCard(props) {
       const {
         item, collapsed, forwardOpen, replyFor, replyText,
-        onToggle, onToggleForward, onAct, onReply, onReplyText, onSubmitReply, onCancelReply, onCopyForward,
+        onToggle, onToggleForward, onAct, onReply, onReplyText, onSubmitReply, onCancelReply,
+        onCopyForward, onDraftForward,
       } = props
       const isOpen = !collapsed
       const head = h('div', { className: 'kk-head' },
@@ -718,10 +778,13 @@ window.__ModuleLoader__.load({
         : null
 
       const actions = []
-      if (item.manual) {
+      if (item.manual || item.extract) {
         if (item.status === 'open') {
           if (item.kind === 'ask' && item.forward) {
             actions.push(actionButton('copy', '复制转发', () => onCopyForward(item)))
+          }
+          if (item.canDraft) {
+            actions.push(actionButton('draft', '起草转发', () => onDraftForward(item)))
           }
           if (item.kind === 'decide' && item.suggestion) {
             actions.push(actionButton('adopt', '采纳建议', () => onAct(item, 'adopt'), 'success'))
@@ -775,7 +838,8 @@ window.__ModuleLoader__.load({
           : null)
     }
 
-    function Panel() {
+    function Panel(props) {
+      useSessionId(props)
       const snapshot = useSnapshot()
       const [collapsed, setCollapsed] = React.useState(() => new Set())
       const [forwardOpen, setForwardOpen] = React.useState(() => new Set())
@@ -785,6 +849,7 @@ window.__ModuleLoader__.load({
       const [addOpen, setAddOpen] = React.useState(false)
       const [addKind, setAddKind] = React.useState('ask')
       const [addTitle, setAddTitle] = React.useState('')
+      const [confirmExtract, setConfirmExtract] = React.useState('')
 
       const toggle = item => {
         setCollapsed(previous => {
@@ -828,6 +893,10 @@ window.__ModuleLoader__.load({
         toast(copied ? `已复制 ${item.id} 的转发文字` : '复制失败', copied)
       }
 
+      const draftForwardFor = async item => {
+        await draftForward(item)
+      }
+
       const submitAdd = async () => {
         if (!addTitle.trim()) {
           toast('先写一句话', false)
@@ -855,6 +924,7 @@ window.__ModuleLoader__.load({
         onSubmitReply: submitReply,
         onCancelReply: () => { setReplyFor(null); setReplyText('') },
         onCopyForward: copyForward,
+        onDraftForward: draftForwardFor,
       })
 
       const groupMeta = group => {
@@ -1005,6 +1075,42 @@ window.__ModuleLoader__.load({
       }
 
       const empty = groups.length === 0
+
+      const renderExtract = () => {
+        const extract = snapshot.extract
+        if (!extract) return null
+        const projects = Array.isArray(extract.projects) ? extract.projects : []
+        const error = extract.error || extract.settingsError
+        if (projects.length === 0 && !error) return null
+        return h('section', { key: 'extract', className: 'kk-extract' },
+          h('div', { className: 'kk-extract-head' },
+            h('h3', { className: 'kk-extract-title' }, '自动抽取'),
+            h('span', { className: 'kk-extract-hint' },
+              '默认关闭。开启后会用模型读这个项目的对话，花少量额度；当前对话每次回复后整理，别的对话约 5 分钟一次。')),
+          extract.running ? h('p', { className: 'kk-extract-hint' }, '正在整理…') : null,
+          error ? h('p', { className: 'kk-warn' }, error) : null,
+          projects.map(project => h('div', { key: project.key, className: 'kk-extract-row' },
+            h('span', { className: 'kk-extract-name' }, project.name),
+            h('span', { className: 'kk-extract-meta' },
+              `${project.sessions} 个对话${project.current ? ' · 当前' : ''}`),
+            project.enabled
+              ? h('span', { className: 'kk-actions' },
+                actionButton('run', '现在整理', () => { void setProjectExtract(project.key, 'run') }),
+                actionButton('off', '关闭', () => { void setProjectExtract(project.key, 'disable') }))
+              : confirmExtract === project.key
+                ? h('span', { className: 'kk-actions' },
+                  h('span', { className: 'kk-extract-confirm' }, '会用模型读对话，花少量额度。'),
+                  actionButton('confirm', '确认开启', () => {
+                    void setProjectExtract(project.key, 'enable').then(ok => {
+                      if (ok) setConfirmExtract('')
+                    })
+                  }, 'success'),
+                  actionButton('cancel', '取消', () => setConfirmExtract('')))
+                : actionButton('on', '开启', () => setConfirmExtract(project.key)))),
+          h('p', { className: 'kk-foot' },
+            `写在 ${extract.filePath || '~/.katheryne/extract-dsh.json'}；抽出来的条目算新事项。`))
+      }
+
       return h('div', { className: 'kk-panel' },
         h(Styles),
         header,
@@ -1017,6 +1123,7 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'kk-empty' }, h('p', null, '现在没有需要你处理的事。'))
           : null,
         groups.map(renderGroup),
+        renderExtract(),
         snapshot.ignored?.length
           ? h('p', { className: 'kk-foot' }, `忽略了 ${snapshot.ignored.length} 条认不出的记录（缺编号、标题或类别）。`)
           : null)

@@ -4,3 +4,6 @@
       config:
         # 一份写字符串，多份写数组；留空就只读 ~/.katheryne/me.json
         ledgerPath: ''
+        # 自动抽取默认用 dsh 里最便宜的一档；要指定就填这两个
+        # extractProvider: deepseek-account
+        # extractModel: deepseek-flash
