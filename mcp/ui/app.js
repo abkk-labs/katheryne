@@ -254,7 +254,7 @@ function itemHtml(item) {
   const reply = ui.replyOpen === item.uid
     ? `<div class="reply"><textarea data-reply="${esc(item.uid)}" placeholder="写给${esc(item.sourceOwner || item.sourceName)}的话">${esc(ui.replyDrafts.get(item.uid) ?? '')}</textarea><button class="primary" data-op="send" data-uid="${esc(item.uid)}">发送</button></div>`
     : ''
-  return `<div class="item">
+  return `<div class="item ${esc(item.kind)}">
     <div class="head" data-op="toggle" data-uid="${esc(item.uid)}">
       <span class="id">${esc(item.id)}</span>
       ${item.isNew ? '<span class="badge">新</span>' : ''}
