@@ -1732,7 +1732,7 @@ export const register: Register = on => {
       } catch (err) {
         reason = String(err).slice(0, 80)
       }
-      $.ui.toast(`${v.id} 已记下采纳；消息没发出去（${clip(reason, 60)}），${ownerName(v)}下次同步时会看到`)
+      $.ui.toast(`${v.id} 已记下采纳；消息没发出去（${clip(reason, 200)}），${ownerName(v)}下次同步时会看到`)
     }
 
     const itemView = (v: View, n: number | string) => {

@@ -33,6 +33,7 @@ import {
 import {
   appendEventLine,
   discoverLedgers,
+  isExtractFile,
   eventsPathOf,
   expandHome,
   loadStateFile,
@@ -227,7 +228,7 @@ export class KatheryneHost {
   async refreshNow() {
     const now = this.now()
     if (this.autoDiscover) await this.syncDiscovered()
-    else await this.syncExtractSource()
+    await this.syncExtractSource()
     for (const source of this.ledgerSources) {
       await this.refreshLedgerSource(source, now)
     }
@@ -265,7 +266,7 @@ export class KatheryneHost {
     for (const group of view.groups) group.selfMaintained = selfKeys.has(group.key)
   }
 
-  /** 配置了记账文件时，抽取那份也照样显示（写出来以后）。 */
+  /** 自己抽取的那份不靠自动发现（发现时跳过所有 extract-*.json），写出来以后照样显示。 */
   async syncExtractSource() {
     if (!this.extractPath || this.ledgerSources.some(source => source.path === this.extractPath)) return
     const read = await this.extractLedger.read()
@@ -287,7 +288,8 @@ export class KatheryneHost {
       known.delete(path)
     }
     for (const source of known.values()) {
-      if (!source.missing) next.push(source)
+      // 自己抽取的那份另外加；别的宿主抽取的那份不看（以前发现过的也拿掉）
+      if (!source.missing && (source.self || !isExtractFile(source.path))) next.push(source)
     }
     next.sort((a, b) => a.path.localeCompare(b.path))
     this.ledgerSources = next

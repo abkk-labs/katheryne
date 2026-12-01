@@ -37,6 +37,11 @@ export function defaultStateDir(hostId) {
  * 没配置记账文件时，读 ~/.katheryne 下的 *.json（spec 第 0 节的公共位置）。
  * 跳过 me.json、隐藏文件，以及顶层没有 items 数组的 JSON（比如别的工具的旁路文件）。
  */
+/** 别的宿主自动抽取的那份（extract-<宿主>.json）：各家只看自己抽的（spec 第 8 节），自动发现时跳过。 */
+export function isExtractFile(path) {
+  return /(^|\/)extract-[^/]+\.json$/i.test(path)
+}
+
 export async function discoverLedgers(dir) {
   let names
   try {
@@ -47,7 +52,7 @@ export async function discoverLedgers(dir) {
   }
   const paths = []
   for (const name of names.sort()) {
-    if (name.startsWith('.') || !/\.json$/i.test(name) || name === 'me.json') continue
+    if (name.startsWith('.') || !/\.json$/i.test(name) || name === 'me.json' || isExtractFile(name)) continue
     const path = join(dir, name)
     try {
       const value = JSON.parse(await readFile(path, 'utf8'))

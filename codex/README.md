@@ -54,7 +54,7 @@ codex plugin add katheryne@katheryne
 
 ## 自动抽取（spec 第 8 节）
 
-读本机 Codex 自己的对话记录，用最便宜的模型把要你本人出面的事抽出来，写进 `~/.katheryne/extract-codex.json`（`owner` 是「Codex 自动抽取」，不写 `ownerSession`）。别的宿主（Claude Code、DeepSeek Harness）也能看到这一份。
+读本机 Codex 自己的对话记录，用最便宜的模型把要你本人出面的事抽出来，写进 `~/.katheryne/extract-codex.json`（`owner` 是「Codex 自动抽取」，不写 `ownerSession`）。各家只看自己抽的：自动发现记账文件时跳过别家的 `extract-*.json`，Claude Code、DeepSeek Harness 也不显示这一份。
 
 - **开关**：默认全部关闭。在清单右上角点「自动抽取」，按项目（Codex 对话的工作目录）逐个「打开」，打开前会提示「打开后会用模型读这个项目的对话，花少量额度」，要再点一次「确认打开」。也可以让 Codex 调 `katheryne_extract`。
 - **什么时候整理**：

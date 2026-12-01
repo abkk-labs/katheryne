@@ -180,3 +180,16 @@ test('me.json 读不懂时不覆盖', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('自动发现跳过别的宿主抽取的那份（各家只看自己抽的）', async () => {
+  const { discoverLedgers } = await import('../src/io.js')
+  const dir = await mkdtemp(join(tmpdir(), 'katheryne-disc-'))
+  try {
+    for (const name of ['work.json', 'extract-claude-code.json', 'extract-dsh.json', 'extract-codex.json']) {
+      await writeFile(join(dir, name), '{"items":[]}\n')
+    }
+    assert.deepEqual((await discoverLedgers(dir)).map(p => p.slice(dir.length + 1)), ['work.json'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
