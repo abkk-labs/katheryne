@@ -1,6 +1,6 @@
 {
   "name": "@local/katheryne-dsh",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Katheryne for DeepSeek Harness: the things only you can handle, beside the conversation.",
