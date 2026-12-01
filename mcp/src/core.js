@@ -635,6 +635,7 @@ export function mergeSourceViews(sources, options = {}) {
   const allItems = []
 
   for (const source of sources) {
+    const direct = source.manual === true || source.extract === true
     const items = (source.items ?? []).map(item => ({
       ...item,
       uid: `${source.key}::${item.id}`,
@@ -642,10 +643,13 @@ export function mergeSourceViews(sources, options = {}) {
       sourceName: source.name,
       sourceOwner: source.owner,
       manual: source.manual === true,
-      canReply: source.manual !== true,
+      extract: source.extract === true,
+      direct,
+      canReply: !direct,
+      canDraft: source.extract === true && item.kind === 'ask' && !item.forward,
       isNew: source.manual === true ? false : item.isNew,
-      syncPending: source.manual === true ? false : item.syncPending,
-      mark: source.manual === true ? undefined : item.mark,
+      syncPending: direct ? false : item.syncPending,
+      mark: direct ? undefined : item.mark,
     }))
     allItems.push(...items)
 
@@ -658,8 +662,8 @@ export function mergeSourceViews(sources, options = {}) {
       .filter(item => item.status === 'done' || item.syncPending)
       .sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0) || a.index - b.index)
 
-    // 手动那份没有条目就不显示；但读不懂时要留一个带错误的组，让界面提示。
-    if (source.manual === true && items.length === 0 && !source.error) continue
+    // 手动/自动抽取这两份没有条目就不显示；但读不懂时要留一个带错误的组。
+    if (direct && items.length === 0 && !source.error) continue
 
     groups.push({
       key: source.key,
@@ -667,6 +671,8 @@ export function mergeSourceViews(sources, options = {}) {
       path: source.path,
       owner: source.owner,
       manual: source.manual === true,
+      extract: source.extract === true,
+      direct,
       doc: source.doc,
       updatedAt: source.updatedAt,
       stale: source.stale === true,
