@@ -45,7 +45,6 @@ const addKind = atom({ plugin: 'katheryne', key: 'addKind' } as const, 'ask')
 const replyFor = atom({ plugin: 'katheryne', key: 'replyFor' } as const, '') // 正在写回复的那一条
 const fresh = atom({ plugin: 'katheryne', key: 'fresh' } as const, {} as Record<string, number>) // 新出现的条目：视图键 → 第一次见到的时间
 
-const PREFIX: Record<Kind, string> = { ask: 'C', decide: 'D', later: 'L' }
 // 你手动加的事：写进你自己的一份记账文件（spec 第 8 节），所有宿主共用
 export const ME_KEY = 'katheryne:me'
 export const ME_FILE = '.katheryne/me.json'
@@ -132,17 +131,183 @@ function normalize(raw: unknown): Item | undefined {
   return { ...(rest as unknown as Item), kind, title }
 }
 
-async function loadAll($: EngineInterface): Promise<Item[]> {
-  const raw = await $.store.get('items')
-  if (!Array.isArray(raw)) return []
-  return raw.map(normalize).filter((i): i is Item => i !== undefined)
+// 自动抽取的事项写在 ~/.katheryne/extract-claude-code.json（spec 第 8 节）：格式同记账文件，
+// 别的宿主也能读到；这一份的维护方就是插件自己，动作直接改文件，读不懂时不覆盖
+export const EXTRACT_FILE = '.katheryne/extract-claude-code.json'
+const EXTRACT_OWNER = 'Claude Code自动抽取'
+
+type ExtractRead = { state: 'ok'; list: Item[]; raw: Record<string, unknown> } | { state: 'missing' } | { state: 'bad' }
+
+function isoOf(ms?: number) {
+  return ms ? new Date(ms).toISOString() : undefined
 }
 
-async function saveAll($: EngineInterface, list: Item[]) {
-  const kept = list.slice(-300)
-  await $.store.set('items', kept)
+function fromExtractItem(raw: unknown): Item | undefined {
+  const base = normalize(raw)
+  const o = raw as Record<string, unknown>
+  if (!base || typeof o.id !== 'string' || !o.id.trim()) return undefined
+  const s = (k: string) => (typeof o[k] === 'string' && (o[k] as string).trim() ? (o[k] as string).trim() : undefined)
+  const links = Array.isArray(o.links)
+    ? o.links
+        .map(l => (typeof l === 'string' ? l : typeof l === 'object' && l !== null ? (l as { url?: unknown }).url : undefined))
+        .filter((u): u is string => typeof u === 'string' && /^https?:\/\//.test(u))
+    : []
+  const done = o.status === 'done' || o.status === 'dismissed'
+  return {
+    id: o.id.trim(),
+    kind: base.kind,
+    title: base.title,
+    who: s('who'),
+    expect: s('expect'),
+    forward: s('forward'),
+    options: s('options'),
+    suggestion: s('suggestion'),
+    when: s('when'),
+    why: s('why'),
+    background: s('background'),
+    links: links.length ? links : undefined,
+    status: !done ? 'open' : o.dismissed === true || o.status === 'dismissed' ? 'dismissed' : 'done',
+    closedNote: done ? s('doneNote') : undefined,
+    closedAt: done ? timeOf(s('doneAt')) : undefined,
+    project: s('project'),
+    projectKey: s('projectKey'),
+    sessionId: s('sessionId') ?? '',
+    sessionLabel: s('sessionLabel') ?? '',
+    sourceUuid: s('sourceUuid'),
+    createdAt: timeOf(s('since')) ?? 0,
+    ...(o.manual === true ? { manual: true as const } : {}),
+  }
+}
+
+function toExtractItem(i: Item): Record<string, unknown> {
+  const closed = i.status !== 'open'
+  return {
+    id: i.id,
+    kind: i.kind,
+    title: i.title,
+    who: i.who,
+    background: i.background,
+    expect: i.expect,
+    forward: i.forward,
+    options: i.options,
+    suggestion: i.suggestion,
+    when: i.when,
+    why: i.why,
+    links: i.links,
+    status: closed ? 'done' : 'open',
+    since: isoOf(i.createdAt),
+    doneAt: closed ? isoOf(i.closedAt) : undefined,
+    doneNote: closed ? (i.closedNote ?? (i.status === 'dismissed' ? '已忽略' : '已完成')) : undefined,
+    dismissed: i.status === 'dismissed' ? true : undefined,
+    // 下面几项只给本插件用：哪个项目、哪个会话、哪条消息抽出来的
+    project: i.project,
+    projectKey: i.projectKey,
+    sessionId: i.sessionId || undefined,
+    sessionLabel: i.sessionLabel || undefined,
+    sourceUuid: i.sourceUuid,
+    manual: i.manual,
+  }
+}
+
+async function readExtract($: EngineInterface): Promise<ExtractRead> {
+  let text: string
+  try {
+    text = await $.fs.read(absPath(await home($), EXTRACT_FILE))
+  } catch {
+    return { state: 'missing' }
+  }
+  try {
+    const o = JSON.parse(text) as Record<string, unknown>
+    const list = Array.isArray(o.items) ? o.items.map(fromExtractItem).filter((i): i is Item => i !== undefined) : []
+    return { state: 'ok', list, raw: o }
+  } catch {
+    return { state: 'bad' }
+  }
+}
+
+async function loadAll($: EngineInterface): Promise<Item[]> {
+  const r = await readExtract($)
+  if (r.state === 'ok') return r.list
+  if (r.state === 'missing') return []
+  return read($, items) // 读不懂（多半正写到一半）：先沿用上次读到的
+}
+
+async function saveAll($: EngineInterface, list: Item[]): Promise<boolean> {
+  const r = await readExtract($)
+  if (r.state === 'bad') {
+    $.ui.toast(`~/${EXTRACT_FILE} 现在读不懂，这次没改，免得覆盖掉已有的条目；稍后再试`)
+    return false
+  }
+  const now = await $.clock.now()
+  // 办完的留 7 天（同第 7 节）
+  const kept = list.filter(i => i.status === 'open' || !i.closedAt || now - i.closedAt < ME_KEEP_DONE)
+  const { items: _items, ownerSession: _session, ...head } = r.state === 'ok' ? r.raw : {}
+  try {
+    const body = { ...head, owner: EXTRACT_OWNER, updatedAt: new Date(now).toISOString(), items: kept.map(toExtractItem) }
+    await $.fs.write(absPath(await home($), EXTRACT_FILE), JSON.stringify(body, null, 2) + '\n')
+  } catch (err) {
+    $.ui.toast(`没写进 ~/${EXTRACT_FILE}，请重试（${String(err).slice(0, 60)}）`)
+    return false
+  }
   await update($, items, () => kept)
   await refreshStatus($)
+  return true
+}
+
+// 1.4 以前抽出来的事项存在插件 store 的 items 里：第一次用新版时整份搬进文件，store 里的原样留着
+async function migrateExtract($: EngineInterface) {
+  if (await $.store.get('extractMigrated')) return
+  if ((await readExtract($)).state !== 'missing') {
+    await $.store.set('extractMigrated', true)
+    return
+  }
+  const raw = await $.store.get('items')
+  const old = Array.isArray(raw) ? raw.map(normalize).filter((i): i is Item => i !== undefined) : []
+  if (old.length && !(await saveAll($, old))) return // 没写进去：下次再试
+  await $.store.set('extractMigrated', true)
+}
+
+// 别的宿主把这一份当记账文件读，点了完成 / 忽略 / 撤销会写进事件文件：由插件读出来改回文件
+async function applyExtractEvents($: EngineInterface) {
+  let text: string
+  try {
+    text = await $.fs.read(eventsPathOf(absPath(await home($), EXTRACT_FILE)))
+  } catch {
+    return
+  }
+  const lines = text.split('\n').filter(l => l.trim())
+  const seenRaw = await $.store.get('extractEventsSeen')
+  const seen = typeof seenRaw === 'number' && seenRaw <= lines.length ? seenRaw : 0
+  if (seen >= lines.length) return
+  const r = await readExtract($)
+  if (r.state === 'bad') return // 下次再试
+  let list = r.state === 'ok' ? r.list : []
+  const now = await $.clock.now()
+  let changed = false
+  for (const line of lines.slice(seen)) {
+    let ev: { id?: unknown; action?: unknown; at?: unknown; note?: unknown }
+    try {
+      ev = JSON.parse(line) as typeof ev
+    } catch {
+      continue
+    }
+    const at = typeof ev.at === 'string' ? (timeOf(ev.at) ?? now) : now
+    const note = typeof ev.note === 'string' && ev.note.trim() ? clip(ev.note.trim(), 80) : undefined
+    list = list.map(i => {
+      if (i.id !== ev.id) return i
+      if ((ev.action === 'done' || ev.action === 'dismiss') && i.status === 'open') {
+        changed = true
+        return { ...i, status: ev.action === 'done' ? 'done' : 'dismissed', closedAt: at, closedNote: note }
+      }
+      if (ev.action === 'undo' && i.status !== 'open') {
+        changed = true
+        return { ...i, status: 'open', closedAt: undefined, closedNote: undefined }
+      }
+      return i
+    })
+  }
+  if (changed && !(await saveAll($, list))) return
+  await $.store.set('extractEventsSeen', lines.length)
 }
 
 // 抽取事项属于哪个项目 key（老条目只有显示名，按名字对）
@@ -164,15 +329,6 @@ async function refreshStatus($: EngineInterface) {
     n += f.items.filter(i => i.status === 'open' && !marks[`${f.key}:${i.id}`]).length
   }
   void $.ui.status(n === 0 ? undefined : `待处理 ${n} 项`)
-}
-
-async function nextId($: EngineInterface, kind: Kind): Promise<string> {
-  const raw = (await $.store.get('seq')) as Record<string, number> | undefined
-  const seq: Record<string, number> = { C: 0, D: 0, L: 0, ...(raw ?? {}) }
-  const p = PREFIX[kind]
-  seq[p] = (seq[p] ?? 0) + 1
-  await $.store.set('seq', seq)
-  return `${p}-${seq[p]}`
 }
 
 async function setStatus($: EngineInterface, id: string, status: Item['status'], note?: string) {
@@ -539,7 +695,7 @@ async function ingest(
       ? raw.links.filter((l): l is string => typeof l === 'string' && /^https?:\/\//.test(l)).slice(0, 5)
       : []
     list.push({
-      id: await nextId($, kind),
+      id: nextMineId(list as unknown as Record<string, unknown>[], kind),
       kind,
       title,
       background: str(raw.background, 300),
@@ -1285,6 +1441,8 @@ export const register: Register = on => {
       description: '设置来源：/katheryne-source <项目名> off|file|extract [记账文件路径]；不带参数列出当前设置',
     })
 
+    await migrateExtract($)
+    await applyExtractEvents($)
     const list = await loadAll($)
     await update($, items, () => list)
     const marks = ((await $.store.get('fileMarks')) as Record<string, FileMark> | undefined) ?? {}
@@ -1312,6 +1470,7 @@ export const register: Register = on => {
     $.clock.every(15000, () => {
       bg(
         (async () => {
+          await applyExtractEvents($)
           const fresh = await loadAll($)
           if (JSON.stringify(fresh) !== JSON.stringify(await read($, items))) await update($, items, () => fresh)
           const m = ((await $.store.get('fileMarks')) as Record<string, FileMark> | undefined) ?? {}
@@ -1826,7 +1985,7 @@ export const register: Register = on => {
         meta = (
           <>
             {!enabled && m === 'off' && vs.some(isManual) ? null : !enabled && dot('gray', '关闭')}
-            <Text dimColor>{m === 'extract' ? '自动抽取' : vs.some(isManual) ? '手动添加' : '来源已关闭'}</Text>
+            <Text dimColor>{m === 'extract' ? `自动抽取，存在 ~/${EXTRACT_FILE}` : vs.some(isManual) ? '手动添加' : '来源已关闭'}</Text>
           </>
         )
       }

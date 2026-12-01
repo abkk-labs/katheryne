@@ -229,3 +229,95 @@ test('换模型：/katheryne model 查看、修改、恢复默认', async ($, on
   expect(await run('model default')).toContain('已恢复默认模型：haiku')
   expect(own.model).toBeUndefined()
 })
+
+const EXTRACT = `${HOME}/.katheryne/extract-claude-code.json`
+const EXTRACT_EVENTS = `${HOME}/.katheryne/extract-claude-code-events.jsonl`
+const readExtract = (fake: ReturnType<typeof setup>['fake']) => JSON.parse(String(fake.files[EXTRACT]?.text))
+
+test('自动抽取写进 ~/.katheryne/extract-claude-code.json（owner 自动抽取、无 ownerSession、编号 Q-），完成直接改文件', async ($, on) => {
+  const own: Record<string, unknown> = { sources: { [BOT_CWD]: { mode: 'extract' } } }
+  const { clock, fake } = setup(on, { ownStore: own, reply: REPLY })
+  world(fake)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'scan' })
+  await clock.settle()
+  const f = readExtract(fake)
+  expect(f.owner).toBe('Claude Code自动抽取')
+  expect(f.ownerSession).toBeUndefined()
+  expect(f.items.map((i: { id: string; status: string; projectKey: string }) => `${i.id}:${i.status}:${i.projectKey}`)).toEqual([`Q-1:open:${BOT_CWD}`])
+  expect(typeof f.items[0].since).toBe('string')
+  expect(own.items).toBeUndefined()
+  await ui.press({ key: 'done-c-Q-1' })
+  await clock.settle()
+  const after = readExtract(fake).items[0]
+  expect(after.status).toBe('done')
+  expect(typeof after.doneAt).toBe('string')
+  expect(fake.writes.some(w => w.path.endsWith('-events.jsonl'))).toBe(false)
+  await ui.unmount()
+})
+
+test('1.4 以前存在 store 的抽取事项：第一次启动整份搬进文件，store 原样留着；只搬一次', async ($, on) => {
+  const old = [{ id: 'C-1', kind: 'ask', title: '找朋友要录像', status: 'open', project: 'game-bot', projectKey: BOT_CWD, sessionId: 'cs', sessionLabel: 'x', createdAt: NOW }]
+  const own: Record<string, unknown> = { sources: { [BOT_CWD]: { mode: 'extract' } }, items: old }
+  const { clock, fake } = setup(on, { ownStore: own })
+  world(fake)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  expect(readExtract(fake).items.map((i: { id: string; sessionId: string }) => `${i.id}:${i.sessionId}`)).toEqual(['C-1:cs'])
+  expect(own.items).toEqual(old)
+  expect(own.extractMigrated).toBe(true)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.findAll({ type: 'Button' })).some(x => /找朋友要录像/.test(String(x.props?.label ?? '')))).toBe(true)
+  await ui.unmount()
+})
+
+test('extract-claude-code.json 读不懂：不覆盖，提示稍后再试', async ($, on) => {
+  const { clock, fake } = setup(on, { store: { sources: { [BOT_CWD]: { mode: 'extract' } }, extractMigrated: true }, reply: REPLY })
+  world(fake)
+  fake.files[EXTRACT] = { text: '{"items": [', mtimeMs: NOW }
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'scan' })
+  await clock.settle()
+  expect(String(fake.files[EXTRACT]?.text)).toBe('{"items": [')
+  expect(fake.toasts.some(x => /extract-claude-code\.json 现在读不懂/.test(x))).toBe(true)
+  await ui.unmount()
+})
+
+test('别的宿主写来的事件：完成 / 撤销由插件改回文件，只处理一次；办完超过 7 天的清掉', async ($, on) => {
+  const own: Record<string, unknown> = { sources: { [BOT_CWD]: { mode: 'extract' } }, extractMigrated: true }
+  const { clock, fake } = setup(on, { ownStore: own })
+  world(fake)
+  const old = new Date(NOW - 8 * 24 * 3600 * 1000).toISOString()
+  fake.files[EXTRACT] = {
+    text: JSON.stringify({
+      owner: 'Claude Code自动抽取',
+      items: [
+        { id: 'Q-1', kind: 'ask', title: '找朋友要录像', status: 'open', projectKey: BOT_CWD },
+        { id: 'D-1', kind: 'decide', title: '下周要不要发版', status: 'open', projectKey: BOT_CWD },
+        { id: 'L-1', kind: 'later', title: '很早就办完的', status: 'done', doneAt: old, projectKey: BOT_CWD },
+      ],
+    }),
+    mtimeMs: NOW,
+  }
+  fake.files[EXTRACT_EVENTS] = {
+    text: [
+      line({ id: 'Q-1', action: 'done', at: new Date(NOW).toISOString(), note: '已经问了' }),
+      line({ id: 'D-1', action: 'dismiss', at: new Date(NOW).toISOString() }),
+      line({ id: 'D-1', action: 'undo', at: new Date(NOW).toISOString() }),
+    ].join('\n') + '\n',
+    mtimeMs: NOW,
+  }
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const f = readExtract(fake)
+  expect(f.items.map((i: { id: string; status: string; doneNote?: string }) => `${i.id}:${i.status}:${i.doneNote ?? ''}`)).toEqual(['Q-1:done:已经问了', 'D-1:open:'])
+  expect(own.extractEventsSeen).toBe(3)
+  const writes = fake.writes.filter(w => w.path === EXTRACT).length
+  await clock.advance(16000)
+  await clock.settle()
+  expect(fake.writes.filter(w => w.path === EXTRACT).length).toBe(writes)
+})
