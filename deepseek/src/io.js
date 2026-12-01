@@ -88,6 +88,17 @@ export function meFilePath() {
   return join(homedir(), '.katheryne', 'me.json')
 }
 
+/** DeepSeek Harness 自动抽取写的那份：~/.katheryne/extract-dsh.json。 */
+export function extractFilePath() {
+  return join(homedir(), '.katheryne', 'extract-dsh.json')
+}
+
+/** 本机自动抽取设置（哪些项目开着、每个会话读到哪）放在 DSH_HOME，不跨机器。 */
+export function extractSettingsPath() {
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+  return join(home, 'katheryne', 'extract-settings.json')
+}
+
 /**
  * 读一个 JSON 文件。
  * - 文件不存在：`{ found: false }`，调用方当空清单；

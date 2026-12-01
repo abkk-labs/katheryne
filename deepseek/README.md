@@ -4,7 +4,7 @@
 
 - 规则正本：`../spec/README.md`。这个文件夹只实现，不改规则。
 - 适配版本：**DeepSeek Harness `0.2.2-rc.5`**（Desktop profile `desktop`，Cordis `4.1.0`）。
-- 状态：已实现。规则层、文件层、Host 集成、Client 注册冒烟测试共 41 项通过；网页里的最终观感需要你装好后看一眼（测试不碰真实数据）。
+- 状态：已实现。规则层、文件层、Host 集成、Client 注册冒烟测试共 55 项通过；网页里的最终观感需要你装好后看一眼（测试不碰真实数据）。
 
 ## 装法
 
@@ -38,6 +38,17 @@
        ledgerPath: ~/.katheryne/mond.json
    ```
 
+   自动抽取默认用 dsh 里最便宜的一档；要指定模型就加 `extractProvider` / `extractModel`（不填就自动选 flash / mini / lite）：
+
+   ```yaml
+   - id: katheryne
+     name: '@local/katheryne-dsh'
+     config:
+       ledgerPath: ~/.katheryne/mond.json
+       extractProvider: deepseek-account
+       extractModel: deepseek-flash
+   ```
+
    改完 dsh 会重载这个插件；没重载就重启 dsh。
 
 **不填 `ledgerPath` 会怎样**：没配 `ledgerPath` 且 `~/.katheryne/me.json` 里也没有条目时，面板只显示一句「先在插件配置里填记账文件路径」，输入框上方横条不显示。只要手动条目或配置的记账文件里有东西，横条就照常显示。不会去猜路径。
@@ -56,8 +67,9 @@
   - 到时点头：完成、忽略。
   - 本地标记过的：撤销。
 - **事件**：别人的记账文件，完成 / 忽略 / 采纳建议 / 撤销都只往它旁边的 `<文件名>-events.jsonl` 追加一行，记账文件本身一个字节都不改。写失败会提示重试，界面上不隐藏这一条。`me.json` 例外：界面直接改 `status` / `doneAt` / `doneNote`，不写事件。
-- **回复**：如果记账文件写了 `ownerSession`，消息会发给那个 dsh 会话；发不出去（或没写 `ownerSession`）会复制到剪贴板，提示你去维护方那里粘贴。采纳建议也会尽量发同样的消息。手动加的事没有「回复」。
-- **新事项**：页面内 Toast 提醒一次，面板标「新」，横条写标题和「知道了」。第一次装上时已有的条目不提醒；手动加的也不算新。
+- **回复**：每条记账文件里的事项都能回，不看有没有 `ownerSession`。回车后先在 `<记账文件>-events.jsonl` 追加一行 `reply`（`note` 是你的原话），写进去就算送到；写了 `ownerSession` 再直发一份，提示「已发给<owner>」，只写了事件提示「已记下，<owner>下次同步时会看到」。事件写失败才复制原文、输入框不清空。回复不改这一条的状态。手动加的和自动抽取的没有「回复」。
+- **自动抽取**：面板底部按项目列本机 dsh 的对话，默认关闭。点「开启」会先提示「会用模型读这个项目的对话，花少量额度」，确认后才开；默认用 dsh 里最便宜的一档（优先 flash / mini / lite），也可以在插件配置里用 `extractProvider` / `extractModel` 指定。当前对话每次回复后整理，同一项目别的对话约 5 分钟一次；只送最近约 16000 字。抽出来的事写进 `~/.katheryne/extract-dsh.json`，owner「DeepSeek Harness 自动抽取」，插件自己直接改这份文件、不写事件；`ask` 没有 `forward` 时给「起草转发」。
+- **新事项**：页面内 Toast 提醒一次，面板标「新」，横条写标题和「知道了」。第一次装上时已有的条目不提醒；手动加的不算新。**不发系统通知**：当前 dsh 0.2.2-rc.5 没有面向插件的系统通知接口；用 macOS `osascript` 虽然能弹，但图标是「脚本编辑器」、同一条也容易重复，所以这版不用，只保留页面内提示。
 
 ## 验收
 
@@ -79,7 +91,8 @@ node --test "test/*.test.js"
 - `test/acceptance.test.js`：严格按 `spec/fixtures/expected.json` 的三步走（首次读 → 采纳建议 → 再读 ledger-2），逐字段比对；同时校验记账文件字节不变。
 - `test/core.test.js`：等待天数、`since` / `createdAt`、24 小时「新」过期、撤销、坏 JSON 30 秒、全 0 横条、多条提醒、链接过滤、本地标记自动拿掉。
 - `test/io.test.js`：事件只追加、旧文件没换行时补换行、写失败抛错、状态文件读写、记账文件只读、`me.json` 不存在与读不懂分开、写入走临时文件 + rename 且失败不留临时文件。
-- `test/host.test.js`：临时目录里的完整 Host 流程：两份记账文件分组、同编号事件各写各的、me.json 不存在/添加/完成/撤销/采纳建议/7 天清理、坏 me.json 时添加和标记都失败且原文件一个字节不变、回复发到假 `sessionController`、坏 JSON、事件写失败。
+- `test/extract.test.js`：会话消息截取、16000 字优先最新、模型 JSON 解析、字段限长、同项目去重、`resolved`、起草提示词和清洗。
+- `test/host.test.js`：临时目录里的完整 Host 流程：两份记账文件分组、同编号事件各写各的、me.json 不存在/添加/完成/撤销/采纳建议/7 天清理、坏 me.json 时添加和标记都失败且原文件一个字节不变、回复先写 reply 事件（有/无 ownerSession、直发失败、事件写失败）、自动抽取文件直接改且读不懂不覆盖、按项目开关和用最便宜模型、起草转发、坏 JSON、事件写失败。
 - `test/client.test.js`：Client 模块能注册右侧栏 tab、面板内容和输入框横条。
 
 测试只用 `spec/fixtures/` 和临时目录，不读写 `~/.claude/kk-todo/`。
@@ -91,15 +104,17 @@ node --test "test/*.test.js"
 3. 点一条「采纳建议」，面板里这一条进「最近已办完」并标「等记账对话同步」；事件写在**这条所在文件**旁边的 `<文件名>-events.jsonl`，那个记账文件的修改时间没变。
 4. 改记账文件加一条新的 open 条目，等 15 秒左右，页面弹一次 Toast、面板标「新」、横条出现标题和「知道了」。
 5. 点「知道了」，「新」消失；刷新页面后不会再弹同一条。
-6. 点「＋ 加一条」，选「要问」写一句 → `~/.katheryne/me.json` 出现，面板多一个「我加的」组；点完成 → 文件里这条 `status` 变 `done`，旁边没有 `me-events.jsonl`；点撤销 → 回到 `open`。
-7. 删掉 `~/.katheryne/me.json` 再刷新 → 「我加的」组消失，不报错。
-8. 把 `~/.katheryne/me.json` 改坏（比如删掉结尾的 `}`）再点「＋ 加一条」→ 提示「现在读不懂…稍后再试」，文件一个字节没变；改回合法 JSON 后就恢复。
+6. 回复一条：点「回复」写一句，回车后 `<记账文件>-events.jsonl` 末尾多一行 `{"id","action":"reply","at","note"}`；记账文件本身不变，这条还挂在清单里。没有 `ownerSession` 时提示「已记下，…下次同步时会看到」。
+7. 点「＋ 加一条」，选「要问」写一句 → `~/.katheryne/me.json` 出现，面板多一个「我加的」组；点完成 → 文件里这条 `status` 变 `done`，旁边没有 `me-events.jsonl`；点撤销 → 回到 `open`。
+8. 删掉 `~/.katheryne/me.json` 再刷新 → 「我加的」组消失，不报错。
+9. 把 `~/.katheryne/me.json` 改坏（比如删掉结尾的 `}`）再点「＋ 加一条」→ 提示「现在读不懂…稍后再试」，文件一个字节没变；改回合法 JSON 后就恢复。
+10. 打开面板底部「自动抽取」的项目：先出现「会用模型读对话，花少量额度」的确认；确认后点「现在整理」，`~/.katheryne/extract-dsh.json` 出现，面板多一组「DeepSeek Harness 自动抽取」，新条目标「新」；`ask` 没有转发文字时有「起草转发」。
 
 ## 已知限制
 
-- **没有系统通知**：只有页面内 Toast；关掉页面就没有通知历史。
+- **没有系统通知**：当前 dsh 没有面向插件的通知接口，这版只发页面内 Toast；关掉页面就没有通知历史。没有用 `osascript`，因为通知图标只能是「脚本编辑器」，也不能保证同一条只弹一次。
 - **右侧栏不会强制每个会话自动展开**：它是用户可开合的 tab；dsh 会保存每个会话的布局，开着就一直在。横条上的「打开」是一键入口。
-- **回复只对 dsh 会话 id 有效**：Claude Code 的 `local_…` 地址会走复制兜底。
+- **直接发送只对 dsh 会话 id 有效**：`ownerSession` 是 dsh 会话时消息会直发；不是（比如 Claude Code 的 `local_…`）或没写时，只写 `reply` 事件，维护方下次读事件。
 - **界面文字目前是中文**：插件管理器里的标题/描述有中英两份，面板和横条是中文。
 - **配置要改 profile patch**：本地 bundle 没有自动配置表单；`ledgerPath` 写在 `~/.dsh/profiles/desktop/cordis.patch.yml`。
 - **`me.json` 是整份读改写**：两个宿主同一瞬间都在改，可能丢一次改动；spec 说可以接受。文件读不懂时直接拒绝写，不会把已有条目清空；写入用临时文件 + `rename`，不会留下写了一半的文件。
@@ -111,14 +126,15 @@ node --test "test/*.test.js"
 deepseek/
   package.json          bundle 清单 + dsh.client
   cordis.patch.yml      插入 katheryne 行（config.ledgerPath 默认空）
-  index.js              Host 半：多份记账文件 + me.json、15 秒轮询、/api/katheryne、事件追加、跨会话回复
+  index.js              Host 半：多份记账文件 + me.json + extract-dsh.json、15 秒轮询、/api/katheryne、事件追加、回复、自动抽取
   client.js             Client 半：按文件分组的面板、输入框横条、Toast、手动添加、动作
   src/core.js           纯规则：解析、等待天数、横条、新事项、事件计划、分组合并、手动清单
-  src/io.js             文件：记账只读、事件只追加、本地状态、me.json 读写
+  src/io.js             文件：记账只读、事件只追加、本地状态、me.json / extract-dsh.json 读写
+  src/extract.js        自动抽取纯规则：截取会话、提示词、模型 JSON 合并、起草转发
   locale/               插件管理器标题/描述（中/英）
   icon.svg              插件图标
   docs/DETAIL.md        插件详情页
-  test/                 fixtures 验收 + 边界测试
+  test/                 fixtures 验收 + 边界测试（extract 纯规则、回复事件、自动抽取 Host）
 ```
 
 ## 宿主能力
@@ -263,6 +279,28 @@ ctx.sessionController.prompt({
 - 每次写文件时删掉办完超过 7 天的条目。
 - 手动加的不算新事项、不弹提醒；没有「回复」。
 
+### 对应 spec 第 2、3 节：回复写事件
+
+- 记账文件里每一条都能「回复」，不看有没有 `ownerSession`。
+- 回车后先在 `<记账文件>-events.jsonl` 追加一行 `{"id","action":"reply","at","note":"<原话>"}`，`note` 最多 2000 字；写进去就算送到，不改这一条的状态。
+- 有 `ownerSession` 且宿主能给那个会话发消息时，再按 `关于 <id>（<title>）：<原话>` 直发一份；提示「已发给<owner>」。
+- 没有 `ownerSession` 或直发失败：只写事件，提示「已记下，<owner>下次同步时会看到」；不复制。
+- 事件写失败：提示「没写进记账文件，请重试」，把回复原文复制到剪贴板，输入框不清空。
+- `me.json` 和 `extract-dsh.json` 这两份没有「回复」。
+
+### 对应 spec 第 8 节：自动抽取
+
+- 用 `ctx.sessionQuery` 读本机 dsh 会话：`listSessions()` 按 `cwd` 归项目，`readSurface()` 取对话，`readTitleSnapshots()` 取会话标题。
+- 默认关闭；每个项目单独开。开启前面板先显示「会用模型读对话，花少量额度」，点「确认开启」才写设置。
+- 设置存在 `$DSH_HOME/katheryne/extract-settings.json`；只存项目开关和每个会话读到哪。
+- 前台轮询 15 秒：当前会话有新 assistant 消息就整理；同一项目别的会话大约 5 分钟一次，失败 5 分钟后重试。
+- 只把最近约 16000 字的 user/assistant 正文给模型；`system` 用 `src/extract.js` 的 `EXTRACT_SYSTEM`。
+- 模型默认选 dsh 里最便宜的一档：优先 id/name 带 `flash` / `mini` / `lite` / `cheap` 的；找不到再用 `agentDefaultModel`。也可以用 `extractProvider` / `extractModel` 指定。
+- 模型只输出 JSON：`{items, resolved}`。`items` 限长、去重、按项目填 `projectKey`；`resolved` 把已有条目改成 `done` 并写 `doneNote`。
+- 写 `~/.katheryne/extract-dsh.json`，owner「DeepSeek Harness 自动抽取」，不写 `ownerSession`；编号、7 天清理、读不懂不覆盖都同第 7 节。
+- 抽出来的条目算新事项，照第 5 节提醒；面板里没有「回复」，`ask` 没有 `forward` 时给「起草转发」。
+- `me.json` 和 `extract-dsh.json` 都列进 `ledgerPath` 时自动跳过。
+
 ### 对应 spec 第 4 节：显示规则
 
 - **面板**：在右侧栏注册一个 `katheryne` tab；按文件分组，每组里分 `要问 / 回复`、`要你定`、`到时点头`，再加一组 `最近已办完`。每条默认展开，点标题收起/展开；收起也算看过（见第 5 节）。
@@ -298,14 +336,15 @@ ctx.sessionController.prompt({
 |---|---|
 | 系统级通知（通知中心） | 页面内 Toast（`ctx.contextMenus.notify`，共享 Toast）+ 面板「新」标记 + 横条标题 |
 | 强制右侧栏一直展开 | 横条「打开」一键展开；右侧栏引导页也放一个入口；dsh 会保存每个会话的布局，开着就一直在 |
-| 给 Claude Code 的 `local_…` 会话直接发消息 | 复制消息文字到剪贴板，提示去 `<owner>` 那里粘贴 |
+| 给非 dsh 的 `ownerSession` 直接发消息 | 照常写 `reply` 事件，提示「已记下，<owner>下次同步时会看到」 |
 | `ctx.fs` 的 append | Host 用 `node:fs/promises.appendFile(..., { flag: 'a' })`，只追加 |
 
 ### 数据与只读保证
 
 - 别人的记账文件：**只读**。打开时只 `readFile` / `stat`。
 - 事件文件：`<记账文件名去掉 .json>-events.jsonl`，用 `appendFile` 追加一整行 JSON，不改不删已有内容。写失败就不标记、提示重试。
-- `~/.katheryne/me.json`：**由界面直接改**（读完、改、整份写回），不写事件；这是 spec 第 7 节允许的唯一例外。
+- `~/.katheryne/me.json`：**由界面直接改**（读完、改、整份写回），不写事件；这是 spec 第 7 节允许的例外。
+- `~/.katheryne/extract-dsh.json`：自动抽取写的那一份，**也由插件直接改**（读完、改、整份写回），不写事件；读不懂时拒绝写。
 - 本地状态（见过哪些 id、第一次读到的时间、本地标记、「新」的过期时间）按每份记账文件另存到 `$DSH_HOME/katheryne/state-<路径哈希>.json`，不写进记账文件。
 - 记账文件**不设默认值**：插件配置的 `ledgerPath` 默认为空，可以是字符串或数组。为空且没有手动条目时面板显示引导、横条不显示；填了才读。事件文件自动放在各自旁边。
 
@@ -318,15 +357,15 @@ ctx.sessionController.prompt({
 
 ### 这一版不做
 
-- 从对话自动抽取事项（spec 没有）。
 - 手动条目的「删除」按钮（只按 7 天规则在写文件时清理）。
-- 改别人的记账文件；只有 `me.json` 由界面代用户改。
+- 改别人的记账文件；只有 `me.json` 和 `extract-dsh.json` 由插件直接改。
 - 改 `spec/` 或 `claude-code/` 的任何文件。
 
 ## 已确认的决定
 
 1. 面板放**右侧栏 tab**（点「打开」或右侧栏引导页进入，不强制每次自动弹开）。
 2. 记账文件**不设默认值**；`ledgerPath` 默认空，可以是单个字符串或字符串数组；没配置时面板显示引导、横条不显示（有手动条目时照常显示）。
-3. dsh 没有系统通知，用**页面内 Toast** 代替。
-4. 回复只对 dsh 会话 id 有效；`ownerSession` 是 Claude 的 `local_…` 时自动退化为复制。
+3. dsh 没有面向插件的系统通知接口，用**页面内 Toast**；不用 `osascript`（图标是脚本编辑器）。
+4. 回复先写 `reply` 事件，所有记账文件的事项都能回；`ownerSession` 是 dsh 会话时再直发，否则等维护方同步。
 5. 手动添加按 spec 第 7 节做：写 `~/.katheryne/me.json`，面板直接改这一份，不写事件。
+6. 自动抽取按 spec 第 8 节做：默认关闭、按项目开、写 `~/.katheryne/extract-dsh.json`；插件自己改这份，`ask` 没有转发文字时可起草。
