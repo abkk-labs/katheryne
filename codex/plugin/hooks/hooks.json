@@ -1,5 +1,5 @@
 {
-  "description": "Katheryne：会话开始时报一行清单，用户发消息时提醒新事项。",
+  "description": "Katheryne：会话开始时报一行清单，用户发消息时提醒新事项；项目开了自动抽取时，每轮回复结束后在后台整理当前对话。",
   "hooks": {
     "SessionStart": [
       {
@@ -22,6 +22,18 @@
             "command": "\"$PLUGIN_ROOT/scripts/run-node\" \"$PLUGIN_ROOT/hooks/katheryne-hook.js\" prompt-submit",
             "timeout": 10,
             "additionalContextLimit": 300
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/run-node\" \"$PLUGIN_ROOT/hooks/katheryne-hook.js\" stop",
+            "async": true,
+            "timeout": 300
           }
         ]
       }

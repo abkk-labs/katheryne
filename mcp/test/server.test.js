@@ -4,20 +4,24 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 import { KatheryneHost } from '../src/host.js'
 
-const run = promisify(execFile)
+// hook 从 stdin 读事件 JSON：照 Codex 的做法传进去并关掉 stdin
+const run = async (command, args, { env, input = '{}' } = {}) => {
+  const result = spawnSync(command, args, { env, input, encoding: 'utf8' })
+  if (result.status !== 0) throw new Error(result.stderr)
+  return { stdout: result.stdout }
+}
 const REPO = fileURLToPath(new URL('../../', import.meta.url))
 const FIXTURES = join(REPO, 'spec/fixtures')
 const BUILDS = {
@@ -58,7 +62,7 @@ for (const [hostId, build] of Object.entries(BUILDS)) {
 
       const { tools } = await client.listTools()
       const names = tools.map(tool => tool.name).sort()
-      assert.deepEqual(names, ['katheryne_act', 'katheryne_add', 'katheryne_copy', 'katheryne_reply', 'katheryne_show', 'katheryne_state'])
+      assert.deepEqual(names, ['katheryne_act', 'katheryne_add', 'katheryne_copy', 'katheryne_draft', 'katheryne_extract', 'katheryne_reply', 'katheryne_show', 'katheryne_state'])
       const show = tools.find(tool => tool.name === 'katheryne_show')
       assert.equal(show._meta.ui.resourceUri, 'ui://katheryne/panel.html')
       if (hostId === 'codex') {
@@ -82,7 +86,7 @@ for (const [hostId, build] of Object.entries(BUILDS)) {
 
       const adopted = await client.callTool({ name: 'katheryne_act', arguments: { action: 'adopt', id: 'D-1' } })
       assert.match(textOf(adopted), /D-1 已按建议办完/)
-      assert.match(textOf(adopted), /没能直接发给记账对话（记账文件里没写 ownerSession）/)
+      assert.match(textOf(adopted), /D-1 已按建议办完，记账对话下次同步时会看到/)
       const events = await readFile(join(home, '.katheryne', 'work-events.jsonl'), 'utf8')
       assert.match(events, /"id":"D-1","action":"done".*"note":"按建议：照常，问题不大"/)
 
@@ -101,7 +105,13 @@ for (const [hostId, build] of Object.entries(BUILDS)) {
       assert.equal(me2.items[0].doneNote, '已完成')
 
       const reply = await client.callTool({ name: 'katheryne_reply', arguments: { id: 'Q-3', text: '我今天去问' } })
-      assert.match(textOf(reply), /请把这段话转给对方：关于 Q-3（找设计：确认首页配色）：我今天去问/)
+      assert.equal(textOf(reply), '已记下，记账对话下次同步时会看到')
+      const replyEvent = JSON.parse((await readFile(join(home, '.katheryne', 'work-events.jsonl'), 'utf8')).trim().split('\n').at(-1))
+      assert.equal(replyEvent.id, 'Q-3')
+      assert.equal(replyEvent.action, 'reply')
+      assert.equal(replyEvent.note, '我今天去问', 'note 是原话，不加「关于 …」前缀')
+      const afterReply = await client.callTool({ name: 'katheryne_state', arguments: {} })
+      assert.ok(afterReply.structuredContent.view.groups[0].open.ask.some(item => item.id === 'Q-3'), '回复不改状态')
 
       const state = await client.callTool({ name: 'katheryne_state', arguments: {} })
       assert.deepEqual(state.structuredContent.view.localMarked, ['D-1'])

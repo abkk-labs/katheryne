@@ -73,8 +73,8 @@ test('spec/fixtures 三步验收（宿主层）', async () => {
     assert.deepEqual(got2.open, step2.open)
     assert.deepEqual(got2.localMarked, step2.localMarked)
     assert.deepEqual(await readFile(ledger), before, '记账文件不能被改')
-    assert.equal(result.sent, false, '没写 ownerSession 时不发消息，带回原文')
-    assert.match(result.replyMessage, /^关于 D-1（下周发版要不要延期）：我采纳建议——照常，问题不大$/)
+    assert.equal(result.sent, undefined, '没写 ownerSession 时不直接发，事件已经写了')
+    assert.equal(result.message, 'D-1 已按建议办完，记账对话下次同步时会看到')
 
     // 第三步：维护方写出 ledger-2
     await copyFile(join(FIXTURES, 'ledger-2.json'), ledger)
