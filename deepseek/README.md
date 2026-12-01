@@ -205,7 +205,7 @@ deepseek/
 
 - Host 插件（`index.js`）是 Node ESM，直接用 `node:fs/promises`：`readFile` / `stat` / `appendFile(path, line, { flag: 'a' })`。官方 cookbook 的插件示例也直接 `import { readFile } from 'node:fs/promises'`：`docs/cookbook/adding-a-tool.md`。
 - dsh 也有 `ctx.fs` 服务（`docs/subsystems/filesystem.md`），但它的写原语是 `writeText` / `editText`（整份写/替换），**没有 append**。所以事件文件用 Node 的 `appendFile`，保证只追加。
-- Host 插件跑在 dsh 主进程里，按当前用户权限读写；`docs/subsystems/sandbox.md` 的沙箱约束的是子进程/工具调用，不拦 Host 插件代码。因此本版代码只碰三类：配置的记账文件（只读）、它们旁边的 `<文件名>-events.jsonl`（只 append）、以及 `~/.katheryne/me.json`（只因为 spec 第 7 节要界面代用户改这一份）。
+- Host 插件跑在 dsh 主进程里，按当前用户权限读写；`docs/subsystems/sandbox.md` 的沙箱约束的是子进程/工具调用，不拦 Host 插件代码。因此本版代码只碰这几类：配置的记账文件（只读）、它们旁边的 `<文件名>-events.jsonl`（只 append）、`~/.katheryne/me.json`（spec 第 7 节要界面代用户改这一份），以及自己抽取的 `~/.katheryne/extract-dsh.json` 和它的事件文件（spec 第 8 节，插件自己维护）。别家的 `extract-*.json` 不读；只有你在 `ledgerPath` 里明确配了才会读。
 
 ### 6. 能不能给另一个对话 / 会话发消息
 
